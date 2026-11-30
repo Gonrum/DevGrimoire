@@ -75,7 +75,7 @@ import { ReadabilityService } from './web-search/services/readability.service';
 import { SearchCategory, SearchTimeRange } from './web-search/dto/web-search.dto';
 import type { ParsedTodo, ParsedMilestone } from './milestones/milestones.service';
 import type { CreateKnowledgeDto } from './knowledge/dto/create-knowledge.dto';
-import type { BodyDto } from './http-requests/dto/create-request.dto';
+import type { BodyDto, HeaderDto, KeyValueDto } from './http-requests/dto/create-request.dto';
 import { RequestContext } from './common/request-context';
 import { actorMayWriteContent, assertAdmin } from './common/scope-guard';
 import { AGENT_INSTRUCTIONS_KEY, DEFAULT_AGENT_INSTRUCTIONS } from './settings/default-agent-instructions';
@@ -8507,8 +8507,8 @@ export function registerMcpTools(server: Server, services: McpServices): void {
             description: optionalString(a, 'description'),
             method: optionalEnum(a, 'method', Object.values(HttpRequestMethod)),
             url: requireString(a, 'url'),
-            queryParams: optionalObject(a, 'queryParams'),
-            headers: optionalObject(a, 'headers'),
+            queryParams: optionalObjectArray<KeyValueDto>(a, 'queryParams'),
+            headers: optionalObjectArray<HeaderDto>(a, 'headers'),
             auth: optionalObject(a, 'auth'),
             body: optionalObject<BodyDto>(a, 'body'),
             timeoutMs: optionalNumber(a, 'timeoutMs'),
@@ -8535,8 +8535,8 @@ export function registerMcpTools(server: Server, services: McpServices): void {
             description: optionalString(a, 'description'),
             method: optionalEnum(a, 'method', Object.values(HttpRequestMethod)),
             url: optionalString(a, 'url'),
-            queryParams: optionalObject(a, 'queryParams'),
-            headers: optionalObject(a, 'headers'),
+            queryParams: optionalObjectArray<KeyValueDto>(a, 'queryParams'),
+            headers: optionalObjectArray<HeaderDto>(a, 'headers'),
             auth: optionalObject(a, 'auth'),
             body: optionalObject<BodyDto>(a, 'body'),
             timeoutMs: optionalNumber(a, 'timeoutMs'),
