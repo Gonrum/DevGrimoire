@@ -1,12 +1,14 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { InjectConnection, InjectModel } from '@nestjs/mongoose';
-import { Connection, Model } from 'mongoose';
+import { InjectModel } from '@nestjs/mongoose';
+import { Model } from 'mongoose';
 import { randomUUID } from 'crypto';
 import { SettingsService } from '../settings/settings.service';
 import { ReplicationLog, ReplicationLogDocument } from './schemas/replication-log.schema';
 import { ReplicationSyncApplyService } from './replication-sync-apply.service';
 import { toSyncEntry, pullPage } from './replication-sync.helpers';
-import { isTerminalOutcome, isEntryOptedIn } from './replication-sync-cursor.helpers';
+import { isTerminalOutcome, entryRefs } from './replication-sync-cursor.helpers';
+import { isRefsAllowed } from './replication-scope.helpers';
+import { ReplicationScopeService } from './replication-scope.service';
 import { SyncReceiveRequest, SyncReceiveResponse, SyncPullResponse, SyncEntryResult } from './replication-sync.types';
 import { REPL_INSTANCE_ID } from './replication.constants';
 import { toPlainDoc } from '../common/tool-args';
@@ -19,10 +21,10 @@ export class ReplicationSyncService {
   private readonly logger = new Logger(ReplicationSyncService.name);
 
   constructor(
-    @InjectConnection() private readonly connection: Connection,
     @InjectModel(ReplicationLog.name) private logModel: Model<ReplicationLogDocument>,
     private settingsService: SettingsService,
     private applyService: ReplicationSyncApplyService,
+    private scope: ReplicationScopeService,
   ) {}
 
   private async getSelfInstanceId(): Promise<string> {
@@ -48,9 +50,10 @@ export class ReplicationSyncService {
     const results: SyncEntryResult[] = [];
     let appliedThrough = 0;
     let contiguous = true;
+    const batch = await this.applyService.beginBatch();
 
     for (const entry of entries) {
-      const result = await this.applyService.applyEntry(entry);
+      const result = await this.applyService.applyEntry(entry, batch);
       results.push(result);
       // "Handled" = applied, or skipped for a terminal reason (LWW/opt-in/echo/
       // not-replicated/invalid id). Only a genuine apply error (db/throw) is
@@ -65,24 +68,10 @@ export class ReplicationSyncService {
     return { appliedThrough, results };
   }
 
-  /** Set of locally replication-enabled projectIds (stringified). Spec §6.2:
-   *  only opted-in projects may be served — otherwise a peer would receive
-   *  documents of projects the user never enabled (confidentiality + bandwidth). */
-  private async getEnabledProjectIds(): Promise<Set<string>> {
-    const db = this.connection.db;
-    if (!db) return new Set();
-    const rows = await db
-      .collection('projects')
-      .find({ 'replicationConfig.enabled': true }, { projection: { _id: 1 } })
-      .toArray();
-    return new Set(rows.map((r) => String(r._id)));
-  }
-
   /**
    * Serve a page of the LOCAL log to a pulling peer. Returns only
    * locally-originated entries (origin === self — the 2-instance echo filter)
-   * AND only entries of opted-in projects (spec §6.2 — projects whose
-   * `replicationConfig.enabled` is true); `nextSince` is the max seq scanned
+   * AND only entries whose scope allows outbound here (M-41 direction); `nextSince` is the max seq scanned
    * (incl. filtered) so the caller advances past skips. Reads `since+1 .. `
    * ordered by seq, capped at PULL_PAGE_LIMIT.
    */
@@ -99,8 +88,10 @@ export class ReplicationSyncService {
     // Kopie enthält also wirklich alle Felder.
     const entries = docs.map((d) => toSyncEntry(toPlainDoc(d)));
     const { page: originPage, nextSince, hasMore } = pullPage(entries, self, cap);
-    const enabled = await this.getEnabledProjectIds();
-    const page = originPage.filter((e) => isEntryOptedIn(e, enabled));
+    // M-41: only what this instance's scope sends out (outbound side of the
+    // direction intersection; the puller checks its inbound side).
+    const snapshot = await this.scope.snapshot();
+    const page = originPage.filter((e) => isRefsAllowed(entryRefs(e), snapshot, 'outbound'));
     return { entries: page, nextSince: nextSince || since, hasMore };
   }
 }

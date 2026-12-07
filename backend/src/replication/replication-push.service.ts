@@ -9,7 +9,8 @@ import { PROJECT_CHANGED, REPLICATION_STATUS_CHANGED, ProjectChangeEvent } from 
 import { SettingsService } from '../settings/settings.service';
 import { MinioService } from '../minio/minio.service';
 import { NotificationsService } from '../notifications/notifications.service';
-import { ProjectsService } from '../projects/projects.service';
+import { ReplicationScopeService } from './replication-scope.service';
+import { extractRefs, isRefsAllowed } from './replication-scope.helpers';
 import { ReplicationQueue, ReplicationQueueDocument } from './schemas/replication-queue.schema';
 import {
   REPL_ROLE, REPL_SLAVE_URL, REPL_SLAVE_API_KEY,
@@ -53,26 +54,31 @@ export class ReplicationPushService {
     @InjectModel(ReplicationQueue.name) private queueModel: Model<ReplicationQueueDocument>,
     private settingsService: SettingsService,
     private minioService: MinioService,
-    private projectsService: ProjectsService,
+    private scope: ReplicationScopeService,
     private httpService: HttpService,
     private notificationsService: NotificationsService,
     private eventEmitter: EventEmitter2,
   ) {}
 
   /**
-   * Per-project replication opt-in filter. Skips events whose project is not
-   * marked for replication. The `project` create event itself is allowed
-   * through when its document carries `replicationConfig.enabled=true`,
-   * because the project doesn't exist yet at the receiver.
+   * Outbound scope check (M-41). The document decides: its project, its
+   * customer, or — for a customer↔project link — both must allow outbound
+   * here. A delete carries no document, so the event's ids stand in (the
+   * receiver re-checks against its own copy before deleting).
    */
-  private async isEventReplicable(event: ProjectChangeEvent): Promise<boolean> {
-    if (!event.projectId) return false; // project-less events (activity etc.) never replicate
-    if (event.entity === 'project' && event.action === 'created') {
-      // The project record's own enabled flag will be checked at receive; here
-      // we let it through because the project doesn't exist locally either.
-      return true;
-    }
-    return this.projectsService.isReplicationEnabled(event.projectId).catch(() => false);
+  private async isPayloadReplicable(event: ProjectChangeEvent, payload: ReplicationPayload): Promise<boolean> {
+    const collection = ENTITY_COLLECTION[event.entity];
+    if (!collection || !event.entityId) return false;
+    const refs = payload.document
+      ? extractRefs(collection, event.entityId, payload.document)
+      : {
+        ...extractRefs(collection, event.entityId, {
+          projectId: event.projectId,
+          customerId: event.customerId ?? null,
+        }),
+      };
+    const snapshot = await this.scope.snapshot();
+    return isRefsAllowed(refs, snapshot, 'outbound');
   }
 
   @OnEvent(PROJECT_CHANGED)
@@ -86,13 +92,15 @@ export class ReplicationPushService {
 
     // Skip notification events — not worth replicating
     if (event.entity === 'notification') return;
-
-    // T-82: per-project replication opt-in
-    if (!(await this.isEventReplicable(event))) return;
+    // Global events (no project, no customer) never replicate — decided
+    // before the document fetch, they are the bulk of the traffic.
+    if (!event.projectId && !event.customerId) return;
 
     try {
       const payload = await this.buildPayload(event);
       if (!payload) return;
+      // T-82 / M-41: per-container opt-in, direction-aware.
+      if (!(await this.isPayloadReplicable(event, payload))) return;
 
       const sent = await this.pushToPeer(payload, role);
       if (!sent) {
@@ -102,7 +110,7 @@ export class ReplicationPushService {
       this.logger.warn(`Replication push failed: ${errorMessage(err)}`);
       try {
         const payload = await this.buildPayload(event);
-        if (payload) await this.enqueue(event, payload);
+        if (payload && (await this.isPayloadReplicable(event, payload))) await this.enqueue(event, payload);
       } catch {
         // If we can't even build the payload, skip
       }

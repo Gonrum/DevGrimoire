@@ -42,6 +42,22 @@ export class Customer {
   @Prop()
   notes?: string;
 
+  /**
+   * Replication direction of this customer (M-41): its contacts, customer
+   * todos and other customer-bound documents follow it. Same shape and
+   * semantics as `Project.replicationConfig`; instance-local, never
+   * overwritten by replication. Absent = not replicated.
+   */
+  @Prop({
+    type: {
+      enabled: { type: Boolean, default: false },
+      direction: { type: String, enum: ['off', 'push', 'pull', 'both'] },
+      _id: false,
+    },
+    default: undefined,
+  })
+  replicationConfig?: { enabled: boolean; direction?: 'off' | 'push' | 'pull' | 'both' };
+
   // `timestamps: true` legt diese Felder zur Laufzeit an, deklariert sie aber
   // nicht am Typ — Leser brauchten dafür `as unknown as { createdAt?: Date }`.
   createdAt?: Date;

@@ -28,7 +28,9 @@ const SRC = path.resolve(__dirname, '..', 'src');
 // The projects collection is the replication root — scoped by its own _id, not
 // a projectId field — so it never appears in the source scan. Exempt it from
 // the stale-registration check.
-const STALE_EXEMPT = new Set(['Project']);
+// Roots and customer-bound collections (M-41) carry no projectId field of
+// their own; they are registered on purpose.
+const STALE_EXEMPT = new Set(['Project', 'Customer', 'Contact']);
 
 /** Recursively collect all *.schema.ts files under src/. */
 function schemaFiles(dir) {
@@ -61,6 +63,15 @@ function embeddedClasses(source) {
  * declares `projectId` and are not embedded subdocs.
  */
 function projectIdClasses(source) {
+  return refClasses(source, /\bprojectIds?\b/);
+}
+
+/** Same for customer-bound classes (M-41: customers replicate too). */
+function customerIdClasses(source) {
+  return refClasses(source, /\bcustomerIds?\b/);
+}
+
+function refClasses(source, fieldRe) {
   const embedded = embeddedClasses(source);
   const classes = [];
   const re = /export class (\w+)/g;
@@ -72,7 +83,7 @@ function projectIdClasses(source) {
     const end = i + 1 < marks.length ? marks[i + 1].idx : source.length;
     const block = source.slice(start, end);
     // matches `projectId` AND `projectIds` (multi-project entities like ResearchSession)
-    if (/\bprojectIds?\b/.test(block) && !embedded.has(marks[i].name)) classes.push(marks[i].name);
+    if (fieldRe.test(block) && !embedded.has(marks[i].name)) classes.push(marks[i].name);
   }
   return classes;
 }
@@ -94,9 +105,11 @@ function check(label, fn) {
 }
 
 const found = new Set();
+const foundCustomer = new Set();
 for (const file of schemaFiles(SRC)) {
   const source = fs.readFileSync(file, 'utf8');
   for (const cls of projectIdClasses(source)) found.add(cls);
+  for (const cls of customerIdClasses(source)) foundCustomer.add(cls);
 }
 
 check('jede projectId-tragende Schema-Klasse ist klassifiziert', () => {
@@ -108,8 +121,17 @@ check('jede projectId-tragende Schema-Klasse ist klassifiziert', () => {
   );
 });
 
+check('jede customerId-tragende Schema-Klasse ist klassifiziert (M-41)', () => {
+  const unclassified = [...foundCustomer].filter((c) => !included.has(c) && !excluded.has(c));
+  assert.deepEqual(
+    unclassified,
+    [],
+    `Nicht klassifizierte customerId-Schemas (registrieren oder exkludieren):\n    ${unclassified.join('\n    ')}`,
+  );
+});
+
 check('Registry referenziert keine verschwundene Klasse', () => {
-  const stale = [...included].filter((c) => !found.has(c) && !STALE_EXEMPT.has(c));
+  const stale = [...included].filter((c) => !found.has(c) && !foundCustomer.has(c) && !STALE_EXEMPT.has(c));
   assert.deepEqual(stale, [], `Registrierte Klassen ohne projectId-Schema im Source:\n    ${stale.join('\n    ')}`);
 });
 

@@ -6,6 +6,14 @@ import { ReplicationLog, ReplicationLogSchema } from './schemas/replication-log.
 import { ReplicationCounter, ReplicationCounterSchema } from './schemas/replication-counter.schema';
 import { ReplicationApplied, ReplicationAppliedSchema } from './schemas/replication-applied.schema';
 import { ReplicationDeadletter, ReplicationDeadletterSchema } from './schemas/replication-deadletter.schema';
+import { ReplicationMerge, ReplicationMergeSchema } from './schemas/replication-merge.schema';
+import { ReplicationLogMutex } from './replication-log-mutex';
+import { ReplicationScopeService } from './replication-scope.service';
+import { ReplicationMergeService } from './replication-merge.service';
+import { ReplicationBackfillService } from './replication-backfill.service';
+import { ReplicationInboundService } from './replication-inbound.service';
+import { ReplicationRealtimeService } from './replication-realtime.service';
+import { CustomersModule } from '../customers/customers.module';
 import { ReplicationPushService } from './replication-push.service';
 import { ReplicationReceiveService } from './replication-receive.service';
 import { ReplicationFullSyncService } from './replication-full-sync.service';
@@ -33,6 +41,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
       { name: ReplicationCounter.name, schema: ReplicationCounterSchema },
       { name: ReplicationApplied.name, schema: ReplicationAppliedSchema },
       { name: ReplicationDeadletter.name, schema: ReplicationDeadletterSchema },
+      { name: ReplicationMerge.name, schema: ReplicationMergeSchema },
     ]),
     HttpModule.register({
       timeout: 30000,
@@ -40,6 +49,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
     }),
     SettingsModule,
     ProjectsModule,
+    CustomersModule,
     NotificationsModule,
   ],
   controllers: [ReplicationController],
@@ -58,7 +68,13 @@ import { NotificationsModule } from '../notifications/notifications.module';
     ReplicationSyncDriverService,
     ReplicationDeadletterService,
     ReplicationGcService,
+    ReplicationLogMutex,
+    ReplicationScopeService,
+    ReplicationMergeService,
+    ReplicationBackfillService,
+    ReplicationInboundService,
+    ReplicationRealtimeService,
   ],
-  exports: [ReplicationReadonlyGuard],
+  exports: [ReplicationReadonlyGuard, ReplicationRealtimeService],
 })
 export class ReplicationModule {}

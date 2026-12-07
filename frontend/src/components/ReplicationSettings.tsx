@@ -1,11 +1,14 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { api, ReplicationConfig, ReplicationStatus, ReplicationProjectEntry, RemoteProjectEntry } from '../api/client';
+import { api, ReplicationConfig, ReplicationStatus } from '../api/client';
 import { errorMessage, optionOr } from '../lib/narrow';
 import { wsEventBus, isProjectChangeEvent } from '../api/wsEventBus';
 import Button from './ui/Button';
 import ConfirmButton from './ui/ConfirmButton';
 import ReplicationSyncStatus from './ReplicationSyncStatus';
+import ReplicationScopePanel from './ReplicationScopePanel';
+import ReplicationRemoteBrowser from './ReplicationRemoteBrowser';
+import ReplicationRealtimeStatus from './ReplicationRealtimeStatus';
 
 /*
  * Laufzeit-Whitelists der beiden `<select>`s. Vorher stand an beiden Stellen ein
@@ -38,25 +41,17 @@ export default function ReplicationSettings() {
   const [fullSyncCron, setFullSyncCron] = useState('0 3 * * *');
   const [engine, setEngine] = useState<'legacy' | 'log'>('legacy');
 
-  // Per-project replication opt-in (T-80)
-  const [projects, setProjects] = useState<ReplicationProjectEntry[] | null>(null);
-  const [projectsLoading, setProjectsLoading] = useState(false);
-
-  // Remote project browser (T-96)
-  const [remoteProjects, setRemoteProjects] = useState<RemoteProjectEntry[] | null>(null);
-  const [remoteLoading, setRemoteLoading] = useState(false);
-  const [importingIds, setImportingIds] = useState<Set<string>>(new Set());
-
-  const loadProjects = useCallback(async () => {
-    setProjectsLoading(true);
-    try {
-      const list = await api.replication.listProjects();
-      setProjects(list);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setProjectsLoading(false);
-    }
+  const [realtime, setRealtime] = useState(false);
+  /** Bumped after a remote change so the local scope list reloads. */
+  const [scopeVersion, setScopeVersion] = useState(0);
+  const reportError = useCallback((msg: string) => setError(msg), []);
+  const reportSuccess = useCallback((msg: string) => {
+    setSuccess(msg);
+    setTimeout(() => setSuccess(null), 4000);
+  }, []);
+  const bumpScope = useCallback(() => {
+    // The peer's re-send needs a moment before a new container exists here.
+    setTimeout(() => setScopeVersion((v) => v + 1), 2500);
   }, []);
 
   const load = useCallback(async () => {
@@ -75,6 +70,7 @@ export default function ReplicationSettings() {
       setPeerApiKey('');
       setFullSyncCron(cfg.fullSyncCron);
       setEngine(cfg.engine ?? 'legacy');
+      setRealtime(cfg.realtime ?? false);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -91,17 +87,6 @@ export default function ReplicationSettings() {
   useEffect(() => {
     void (async () => { await load(); })();
   }, [load]);
-
-  // Load project list when role isn't standalone
-  useEffect(() => {
-    void (async () => {
-      if (role !== 'standalone') {
-        await loadProjects();
-      } else {
-        setProjects(null);
-      }
-    })();
-  }, [role, loadProjects]);
 
   // T-351: Live-Push statt 5s-Polling. Backend emittet `replication-status`
   // bei Statuswechsel (push/pull/full-sync, Queue-Mutation, Config-Save).
@@ -157,6 +142,7 @@ export default function ReplicationSettings() {
       } else if (role === 'peer') {
         data.peerUrl = peerUrl;
         if (peerApiKey) data.peerApiKey = peerApiKey;
+        data.realtime = realtime;
       }
       const updated = await api.replication.updateConfig(data);
       setConfig(updated);
@@ -168,96 +154,6 @@ export default function ReplicationSettings() {
       setError(errorMessage(err));
     } finally {
       setSaving(false);
-    }
-  };
-
-  /** Per-project in-flight sync tracker. Keyed by projectId, value = start ts
-   *  of the most recent trigger. UI shows a spinner until ~2s after start. */
-  const [syncingProjects, setSyncingProjects] = useState<Record<string, number>>({});
-
-  const toggleProjectReplication = async (id: string, enabled: boolean) => {
-    // Optimistic update
-    setProjects((prev) => prev?.map((p) => p._id === id ? { ...p, replicationEnabled: enabled } : p) ?? null);
-    try {
-      await api.replication.setProjectReplication(id, enabled);
-      // Auto-sync when a project is being enabled so its existing data (todos,
-      // knowledge, etc.) flows to the peer without the user having to hunt for
-      // a separate button. Fire-and-forget — the backend fullSync runs async.
-      if (enabled) {
-        setSyncingProjects((prev) => ({ ...prev, [id]: Date.now() }));
-        api.replication.triggerFullSync(id)
-          .catch(() => {
-            // Silent — status card will show the next lastFullSync update either way
-          })
-          .finally(() => {
-            setTimeout(() => {
-              setSyncingProjects((prev) => {
-                const next = { ...prev };
-                delete next[id];
-                return next;
-              });
-            }, 2500);
-          });
-      }
-    } catch (err) {
-      // Roll back on failure
-      setProjects((prev) => prev?.map((p) => p._id === id ? { ...p, replicationEnabled: !enabled } : p) ?? null);
-      setError(errorMessage(err));
-    }
-  };
-
-  const syncSingleProject = async (id: string) => {
-    setSyncingProjects((prev) => ({ ...prev, [id]: Date.now() }));
-    try {
-      await api.replication.triggerFullSync(id);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setTimeout(() => {
-        setSyncingProjects((prev) => {
-          const next = { ...prev };
-          delete next[id];
-          return next;
-        });
-      }, 2500);
-    }
-  };
-
-  const loadRemoteProjects = useCallback(async () => {
-    setRemoteLoading(true);
-    setError(null);
-    try {
-      const list = await api.replication.listRemoteProjects();
-      setRemoteProjects(list);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setRemoteLoading(false);
-    }
-  }, []);
-
-  const importRemoteProject = async (id: string) => {
-    setImportingIds((prev) => new Set(prev).add(id));
-    setError(null);
-    try {
-      await api.replication.importProjectFromPeer(id);
-      setSuccess(t('replication.remoteProjectImported'));
-      setTimeout(() => setSuccess(null), 4000);
-      // Give the peer's auto-sync a moment, then refresh both lists
-      setTimeout(() => {
-        loadRemoteProjects().catch(() => {});
-        loadProjects().catch(() => {});
-      }, 2500);
-    } catch (err) {
-      setError(`${t('replication.remoteProjectImportFailed')}: ${errorMessage(err)}`);
-    } finally {
-      setTimeout(() => {
-        setImportingIds((prev) => {
-          const next = new Set(prev);
-          next.delete(id);
-          return next;
-        });
-      }, 2500);
     }
   };
 
@@ -476,6 +372,18 @@ export default function ReplicationSettings() {
               </Button>
             </div>
           </div>
+          <label className="flex items-start gap-2 text-sm text-gray-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={realtime}
+              onChange={(e) => setRealtime(e.target.checked)}
+              className="mt-0.5 w-4 h-4 accent-violet-600"
+            />
+            <span>
+              {t('replication.realtimeToggle')}
+              <span className="block text-xs text-gray-500">{t('replication.realtimeToggleHint')}</span>
+            </span>
+          </label>
           <div className="flex gap-2 flex-wrap">
             <Button variant="primary" onClick={() => { void testConnection(); }}>{t('replication.testConnection')}</Button>
             <Button variant="secondary" onClick={() => { void triggerSync(); }}>{t('replication.triggerSync')}</Button>
@@ -574,130 +482,15 @@ export default function ReplicationSettings() {
       {/* Change-stream log engine: sync status + deadletter (Plan 3b–5) */}
       {role !== 'standalone' && <ReplicationSyncStatus />}
 
-      {/* Per-project replication opt-in (T-80) */}
-      {role !== 'standalone' && (
-        <div className="bg-gray-900 border border-gray-700 rounded-lg p-4">
-          <div className="flex items-center justify-between mb-1">
-            <h2 className="text-sm font-medium text-gray-300">{t('replication.projectSelectionTitle')}</h2>
-            <Button variant="ghost" size="xs" onClick={() => { void loadProjects(); }} disabled={projectsLoading}>
-              ⟳
-            </Button>
-          </div>
-          <p className="text-xs text-gray-500 mb-3">{t('replication.projectSelectionHint')}</p>
-          {projectsLoading && !projects ? (
-            <p className="text-xs text-gray-600">{t('common.loading')}</p>
-          ) : projects && projects.length > 0 ? (
-            <div className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
-              {projects.map((p) => {
-                const isSyncing = !!syncingProjects[p._id];
-                return (
-                  <div
-                    key={p._id}
-                    className="flex items-center gap-3 px-2 py-1.5 rounded-sm hover:bg-gray-800"
-                  >
-                    <input
-                      type="checkbox"
-                      id={`repl-${p._id}`}
-                      checked={p.replicationEnabled}
-                      onChange={(e) => { void toggleProjectReplication(p._id, e.target.checked); }}
-                      className="w-4 h-4 accent-violet-600 cursor-pointer"
-                    />
-                    <label htmlFor={`repl-${p._id}`} className="text-sm text-gray-200 flex-1 truncate cursor-pointer">
-                      {p.name}
-                    </label>
-                    {p.favorite && <span className="text-xs text-amber-400">★</span>}
-                    {p.replicationEnabled && !isSyncing && (
-                      <span className="text-[10px] uppercase tracking-wide text-emerald-400 bg-emerald-900/20 border border-emerald-800/40 rounded-sm px-1.5 py-0.5">
-                        {t('replication.projectSyncOn')}
-                      </span>
-                    )}
-                    {isSyncing && (
-                      <span className="text-[10px] uppercase tracking-wide text-cyan-300 bg-cyan-900/20 border border-cyan-800/40 rounded-sm px-1.5 py-0.5 inline-flex items-center gap-1">
-                        <span className="animate-spin">⟳</span> {t('replication.projectSyncing')}
-                      </span>
-                    )}
-                    {p.replicationEnabled && (
-                      <button
-                        type="button"
-                        onClick={() => { void syncSingleProject(p._id); }}
-                        disabled={isSyncing}
-                        className="text-xs text-gray-500 hover:text-cyan-400 disabled:opacity-40 disabled:cursor-not-allowed px-1"
-                        title={t('replication.projectSyncNow')}
-                        aria-label={t('replication.projectSyncNow')}
-                      >
-                        ↻
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <p className="text-xs text-gray-600">{t('replication.projectSelectionEmpty')}</p>
-          )}
-        </div>
-      )}
+      {/* M-41: real-time indicator + status line */}
+      {role !== 'standalone' && <ReplicationRealtimeStatus />}
 
-      {/* Remote project browser (T-96) — only useful when counterparty is configured */}
+      {/* M-41: direction per project and customer, grouped */}
+      {role !== 'standalone' && <ReplicationScopePanel key={scopeVersion} onError={reportError} />}
+
+      {/* M-41: counterparty's projects and customers, direction set from here */}
       {role !== 'standalone' && (role === 'master' ? !!slaveUrl : !!peerUrl) && (
-        <div className="bg-gray-900 border border-gray-700 rounded-lg p-4">
-          <div className="flex items-center justify-between mb-1">
-            <h2 className="text-sm font-medium text-gray-300">{t('replication.remoteProjectsTitle')}</h2>
-            <Button
-              variant="ghost"
-              size="xs"
-              onClick={() => { void loadRemoteProjects(); }}
-              disabled={remoteLoading}
-            >
-              {remoteLoading ? '…' : (remoteProjects ? '⟳' : t('replication.remoteProjectsLoad'))}
-            </Button>
-          </div>
-          <p className="text-xs text-gray-500 mb-3">{t('replication.remoteProjectsHint')}</p>
-          {remoteProjects === null ? (
-            <p className="text-xs text-gray-600">—</p>
-          ) : remoteProjects.length === 0 ? (
-            <p className="text-xs text-gray-600">{t('replication.remoteProjectsEmpty')}</p>
-          ) : (
-            <div className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
-              {remoteProjects.map((rp) => {
-                const isImporting = importingIds.has(rp._id);
-                const fullyMirrored = rp.existsLocally && rp.localReplicationEnabled;
-                return (
-                  <div
-                    key={rp._id}
-                    className="flex items-center gap-3 px-2 py-1.5 rounded-sm hover:bg-gray-800"
-                  >
-                    <span className="text-sm text-gray-200 flex-1 truncate">
-                      {rp.name}
-                    </span>
-                    {rp.favorite && <span className="text-xs text-amber-400">★</span>}
-                    {fullyMirrored ? (
-                      <span className="text-[10px] uppercase tracking-wide text-emerald-400 bg-emerald-900/20 border border-emerald-800/40 rounded-sm px-1.5 py-0.5">
-                        {t('replication.remoteProjectSynced')}
-                      </span>
-                    ) : rp.existsLocally ? (
-                      <span className="text-[10px] uppercase tracking-wide text-gray-400 bg-gray-800/60 border border-gray-700 rounded-sm px-1.5 py-0.5">
-                        {t('replication.remoteProjectLocal')}
-                      </span>
-                    ) : null}
-                    {!fullyMirrored && (
-                      <Button
-                        variant="secondary"
-                        size="xs"
-                        onClick={() => { void importRemoteProject(rp._id); }}
-                        disabled={isImporting}
-                      >
-                        {isImporting
-                          ? t('replication.remoteProjectImportPending')
-                          : t('replication.remoteProjectImport')}
-                      </Button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
+        <ReplicationRemoteBrowser onError={reportError} onSuccess={reportSuccess} onChanged={bumpScope} />
       )}
 
       {/* Save Button */}

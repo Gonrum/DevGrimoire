@@ -30,16 +30,34 @@ export function isEntryOptedIn(
   return entryProjectIds(entry).some((p) => enabledProjectIds.has(p));
 }
 
+/** `isAllowed` decides the opt-in (M-41: the entry's scope allows outbound on
+ *  this instance — see `isRefsAllowed`). */
+/** Scope refs of a wire entry. An older peer omits `customerId`; then the
+ *  document's own `customerId` (if any) stands in. */
+export function entryRefs(entry: SyncLogEntry): {
+  collection: string;
+  projectId: string | null;
+  projectIds: string[] | null;
+  customerId: string | null;
+} {
+  let customerId = entry.customerId ?? null;
+  if (customerId == null && entry.document) {
+    const raw = entry.document.customerId;
+    customerId = typeof raw === 'string' && raw ? raw : null;
+  }
+  return { collection: entry.collection, projectId: entry.projectId, projectIds: entry.projectIds, customerId };
+}
+
 export function selectSendSet(
   entries: SyncLogEntry[],
   selfInstanceId: string,
-  enabledProjectIds: Set<string>,
+  isAllowed: (entry: SyncLogEntry) => boolean,
   excludeEventIds?: Set<string>,
 ): SyncLogEntry[] {
   return entries.filter(
     (e) =>
       e.originInstanceId === selfInstanceId &&
-      isEntryOptedIn(e, enabledProjectIds) &&
+      isAllowed(e) &&
       !(excludeEventIds && excludeEventIds.has(e.eventId)),
   );
 }

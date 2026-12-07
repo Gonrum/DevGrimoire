@@ -4,7 +4,8 @@ import { HttpService } from '@nestjs/axios';
 import { firstValueFrom } from 'rxjs';
 import { REPLICATION_STATUS_CHANGED } from '../events/project-event';
 import { SettingsService } from '../settings/settings.service';
-import { ProjectsService } from '../projects/projects.service';
+import { ReplicationScopeService } from './replication-scope.service';
+import { ReplicationDirection, allowsFlow } from './replication-direction.helpers';
 import { ReplicationReceiveService } from './replication-receive.service';
 import {
   REPL_ROLE,
@@ -33,7 +34,7 @@ export class ReplicationPullService {
 
   constructor(
     private settingsService: SettingsService,
-    private projectsService: ProjectsService,
+    private scope: ReplicationScopeService,
     private receiveService: ReplicationReceiveService,
     private httpService: HttpService,
     private eventEmitter: EventEmitter2,
@@ -76,9 +77,9 @@ export class ReplicationPullService {
       // Build the list of locally-enabled projects. We only ask the peer for
       // projects we ourselves have flagged for replication — symmetric to the
       // server-side enabled-filter, prevents pulling stuff we don't want.
-      const enabledIds = await this.getEnabledProjectIds();
-      if (enabledIds.length === 0) {
-        this.logger.debug('Pull skipped: no enabled projects locally');
+      const wanted = await this.getInboundContainers();
+      if (wanted.projects.length === 0 && wanted.customers.length === 0) {
+        this.logger.debug('Pull skipped: no project or customer accepts inbound replication');
         return { pulled: 0, applied: 0, skipped: 0, rounds: 0 };
       }
 
@@ -87,7 +88,8 @@ export class ReplicationPullService {
 
       while (rounds < SAFETY_MAX_ROUNDS) {
         rounds++;
-        const url = `${peerUrl}/api/replication/pull?since=${encodeURIComponent(since)}&projectIds=${enabledIds.join(',')}`;
+        const url = `${peerUrl}/api/replication/pull?since=${encodeURIComponent(since)}` +
+          `&projectIds=${wanted.projects.join(',')}&customerIds=${wanted.customers.join(',')}`;
         let response: ReplicationPullResponse;
         try {
           const res = await firstValueFrom(
@@ -144,14 +146,12 @@ export class ReplicationPullService {
     }
   }
 
-  /** Project IDs locally flagged `replicationConfig.enabled=true`. Read once
-   *  per pull-round; cached projects on the server-side enforce the same filter. */
-  private async getEnabledProjectIds(): Promise<string[]> {
-    const all = await this.projectsService.findAll(true);
-    // `replicationConfig` ist ein echtes Feld des Project-Schemas — die
-    // doppelte Behauptung war überflüssig.
-    return all
-      .filter((p) => p.replicationConfig?.enabled === true)
-      .map((p) => p._id.toString());
+  /** Projects and customers whose direction accepts inbound here (M-41).
+   *  The server applies its outbound side; together the intersection. */
+  private async getInboundContainers(): Promise<{ projects: string[]; customers: string[] }> {
+    const snapshot = await this.scope.snapshot();
+    const pick = (map: Map<string, ReplicationDirection>) =>
+      [...map.entries()].filter(([, dir]) => allowsFlow(dir, 'inbound')).map(([id]) => id);
+    return { projects: pick(snapshot.projects), customers: pick(snapshot.customers) };
   }
 }

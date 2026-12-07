@@ -11,6 +11,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Model, Types } from 'mongoose';
 import { ProjectsService } from '../projects/projects.service';
 import { PROJECT_CHANGED } from '../events/project-event';
+import { ReplicationDirection, toReplicationConfig } from '../replication/replication-direction.helpers';
 import { Todo, TodoDocument, TodoStatus } from '../todos/schemas/todo.schema';
 import { Environment, EnvironmentDocument } from '../environments/schemas/environment.schema';
 import { Customer, CustomerDocument, CustomerStatus } from './schemas/customer.schema';
@@ -283,6 +284,31 @@ export class CustomersService {
     return customer;
   }
 
+  /**
+   * Set the customer's replication direction (M-41). Same storage form as
+   * projects: `direction` plus the derived `enabled`.
+   */
+  async setReplicationDirection(id: string, direction: ReplicationDirection): Promise<CustomerDocument> {
+    this.assertAccess(id, Permission.CUSTOMER_WRITE);
+    const customer = await this.customerModel
+      .findByIdAndUpdate(
+        this.objectId(id, 'customerId'),
+        { replicationConfig: toReplicationConfig(direction) },
+        { new: true },
+      )
+      .exec();
+    if (!customer) throw new NotFoundException(`Customer ${id} not found`);
+    this.eventEmitter.emit(PROJECT_CHANGED, {
+      projectId: null,
+      customerId: customer._id.toString(),
+      entity: 'customer',
+      action: 'updated',
+      entityId: customer._id.toString(),
+      summary: `Replikation für Kunde "${customer.name}": ${direction}`,
+    });
+    return customer;
+  }
+
   async update(id: string, dto: UpdateCustomerDto): Promise<CustomerDocument> {
     this.assertAccess(id, Permission.CUSTOMER_WRITE);
     try {
@@ -350,6 +376,7 @@ export class CustomersService {
       });
       this.eventEmitter.emit(PROJECT_CHANGED, {
         projectId: project._id.toString(),
+        customerId: customer._id.toString(),
         entity: 'customer-project',
         action: 'created',
         entityId: link._id.toString(),
@@ -435,6 +462,7 @@ export class CustomersService {
     if (!link) throw new NotFoundException(`Customer project link ${linkId} not found`);
     this.eventEmitter.emit(PROJECT_CHANGED, {
       projectId: link.projectId.toString(),
+      customerId: customer._id.toString(),
       entity: 'customer-project',
       action: 'updated',
       entityId: link._id.toString(),
@@ -455,6 +483,7 @@ export class CustomersService {
     if (!result) throw new NotFoundException(`Customer project link ${linkId} not found`);
     this.eventEmitter.emit(PROJECT_CHANGED, {
       projectId: result.projectId.toString(),
+      customerId: customer._id.toString(),
       entity: 'customer-project',
       action: 'deleted',
       entityId: result._id.toString(),

@@ -25,6 +25,7 @@ import { RagService } from '../rag/rag.service';
 import { Secret, SecretDocument } from '../secrets/schemas/secret.schema';
 import { secretBelongsTo } from '../secrets/secret-owner';
 import { assertAdmin, assertCustomerInScope, assertPermission, scopeFilter } from '../common/scope-guard';
+import { ReplicationDirection, resolveDirection, toReplicationConfig } from '../replication/replication-direction.helpers';
 
 /** The git-repository fields this service validates on write. */
 interface GitRepositoryRefs {
@@ -406,14 +407,14 @@ export class ProjectsService {
   }
 
   /**
-   * Set or clear the per-project replication opt-in flag. Used by the
-   * replication controller's project-config endpoint. Returns the updated
-   * project so the caller can forward the new state to the UI.
+   * Set the per-project replication direction (M-41). `enabled` is stored
+   * derived so older peers keep reading it. Returns the updated project so
+   * the caller can forward the new state to the UI.
    */
-  async setReplicationEnabled(id: string, enabled: boolean): Promise<ProjectDocument> {
+  async setReplicationDirection(id: string, direction: ReplicationDirection): Promise<ProjectDocument> {
     this.assertAccess(id, Permission.PROJECT_WRITE);
     const project = await this.projectModel
-      .findByIdAndUpdate(id, { replicationConfig: { enabled } }, { new: true })
+      .findByIdAndUpdate(id, { replicationConfig: toReplicationConfig(direction) }, { new: true })
       .exec();
     if (!project) throw new NotFoundException(`Project ${id} not found`);
     this.eventEmitter.emit(PROJECT_CHANGED, {
@@ -421,21 +422,31 @@ export class ProjectsService {
       entity: 'project',
       action: 'updated',
       entityId: id,
-      summary: `Replikation für "${project.name}" ${enabled ? 'aktiviert' : 'deaktiviert'}`,
+      summary: `Replikation für "${project.name}": ${direction}`,
     });
     return project;
   }
 
-  /** Returns true if the project is opted in for replication. Used as a fast
-   *  filter by push/receive/full-sync services — avoids `findById` overhead
-   *  by only projecting the single field. */
-  async isReplicationEnabled(id: string): Promise<boolean> {
+  /** Legacy boolean form: true = both, false = off. */
+  async setReplicationEnabled(id: string, enabled: boolean): Promise<ProjectDocument> {
+    return this.setReplicationDirection(id, enabled ? 'both' : 'off');
+  }
+
+  /** Effective replication direction, or null when the project does not
+   *  exist. Projects only the single field. */
+  async getReplicationDirection(id: string): Promise<ReplicationDirection | null> {
     const project = await this.projectModel
       .findById(id)
       .select('replicationConfig')
-      .lean<{ replicationConfig?: { enabled?: boolean } } | null>()
+      .lean<{ replicationConfig?: unknown } | null>()
       .exec();
-    return !!project?.replicationConfig?.enabled;
+    return project ? resolveDirection(project.replicationConfig) : null;
+  }
+
+  /** True if the project replicates in any direction. */
+  async isReplicationEnabled(id: string): Promise<boolean> {
+    const direction = await this.getReplicationDirection(id);
+    return direction !== null && direction !== 'off';
   }
 
   async update(id: string, dto: UpdateProjectDto): Promise<ProjectDocument> {

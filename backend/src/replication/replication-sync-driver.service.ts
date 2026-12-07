@@ -17,7 +17,10 @@ import {
   advanceInbound,
   isTerminalOutcome,
   InboundResult,
+  entryRefs,
 } from './replication-sync-cursor.helpers';
+import { isRefsAllowed } from './replication-scope.helpers';
+import { ReplicationScopeService } from './replication-scope.service';
 import {
   classifyHttpError,
   computeBackoffMs,
@@ -88,6 +91,7 @@ export class ReplicationSyncDriverService {
     private eventEmitter: EventEmitter2,
     private deadletter: ReplicationDeadletterService,
     private notifications: NotificationsService,
+    private scope: ReplicationScopeService,
   ) {}
 
   isRunning(): boolean {
@@ -109,18 +113,6 @@ export class ReplicationSyncDriverService {
     return Number.isFinite(n) && n >= 0 ? n : 0;
   }
 
-  /** Locally replication-enabled projectIds (stringified). Same filter as the
-   *  server-side servePull opt-in check (spec §6.2). */
-  private async getEnabledProjectIds(): Promise<Set<string>> {
-    const db = this.connection.db;
-    if (!db) return new Set();
-    const rows = await db
-      .collection('projects')
-      .find({ 'replicationConfig.enabled': true }, { projection: { _id: 1 } })
-      .toArray();
-    return new Set(rows.map((r) => String(r._id)));
-  }
-
   /** Record a transport failure on a direction: classify, count, and schedule
    *  the next attempt (exponential backoff; a terminal error jumps to the cap so
    *  it keeps a slow retry in case the operator fixes the config). */
@@ -140,7 +132,7 @@ export class ReplicationSyncDriverService {
     st.nextAttemptAtMs = 0;
   }
 
-  async runCycle(trigger: 'scheduled' | 'manual'): Promise<SyncCycleResult> {
+  async runCycle(trigger: 'scheduled' | 'manual' | 'realtime'): Promise<SyncCycleResult> {
     const outboundCursor = await this.getCursor(REPL_CURSOR_OUTBOUND);
     const inboundCursor = await this.getCursor(REPL_CURSOR_INBOUND);
     const noop = (reason: string): SyncCycleResult => ({
@@ -193,7 +185,8 @@ export class ReplicationSyncDriverService {
    *  order; advance the outbound cursor only over durably-acked entries. */
   private async pushPhase(): Promise<{ pushed: number; cursor: number }> {
     const self = await this.getSelfInstanceId();
-    const enabled = await this.getEnabledProjectIds();
+    const snapshot = await this.scope.snapshot();
+    const outboundAllowed = (e: SyncLogEntry): boolean => isRefsAllowed(entryRefs(e), snapshot, 'outbound');
     const excluded = await this.deadletter.pendingEventIds('outbound');
     let cursor = await this.getCursor(REPL_CURSOR_OUTBOUND);
     let pushed = 0;
@@ -212,7 +205,7 @@ export class ReplicationSyncDriverService {
       // `toPlainDoc` statt Doppel-Cast: die lean-Dokumente sind POJOs (kein
       // Mongoose-Dokument), die flache Kopie enthält also wirklich alle Felder.
       const entries = window.map((d) => toSyncEntry(toPlainDoc(d)));
-      const sendSet = selectSendSet(entries, self, enabled, excluded);
+      const sendSet = selectSendSet(entries, self, outboundAllowed, excluded);
 
       let newCursor: number;
       if (sendSet.length === 0) {
@@ -344,8 +337,9 @@ export class ReplicationSyncDriverService {
       pulled += entries.length;
 
       const results: InboundResult[] = [];
+      const batch = await this.applyService.beginBatch();
       for (const entry of entries) {
-        const r = await this.applyService.applyEntry(entry);
+        const r = await this.applyService.applyEntry(entry, batch);
         if (r.applied) applied++;
         else skipped++;
 

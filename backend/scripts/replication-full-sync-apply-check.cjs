@@ -45,6 +45,7 @@ const mongoose = require(path.resolve(__dirname, '..', 'node_modules', 'mongoose
 require(path.resolve(__dirname, '..', 'node_modules', '@nestjs/common')).Logger.overrideLogger(['error']);
 const { Types } = mongoose;
 const { ReplicationReceiveService } = require('../dist/replication/replication-receive.service');
+const { ReplicationInboundService } = require('../dist/replication/replication-inbound.service');
 const { EXPORT_COLLECTION } = require('../dist/replication/replication-collections');
 const { Question, QuestionSchema } = require('../dist/questions/schemas/question.schema');
 const { Harness, HarnessSchema } = require('../dist/harness/schemas/harness.schema');
@@ -60,6 +61,12 @@ async function check(name, fn) {
     console.error(`FAIL ${name}: ${err && err.stack ? err.stack : err}`);
     process.exitCode = 1;
   }
+}
+
+/** Scope map that answers "both" for every container. */
+class AnyDirection extends Map {
+  get() { return 'both'; }
+  has() { return true; }
 }
 
 const keyOf = (collection) => {
@@ -90,7 +97,15 @@ const overTheWire = (v) => JSON.parse(JSON.stringify(v));
       conn,
       { get: async () => 'local-instance' },
       { isEnabled: () => true, putObject: async (key, buf, mime) => { puts.push({ key, buf, mime }); } },
-      { isReplicationEnabled: async () => true },
+      // M-41: the real shared inbound path; every project accepts both
+      // directions here (direction rules are covered by
+      // replication-direction-integration-check.cjs).
+      new ReplicationInboundService(
+        conn,
+        { snapshot: async () => ({ projects: new AnyDirection(), customers: new AnyDirection() }) },
+        { resolveAlias: async (_k, id) => id, remapDocument: async () => {} },
+        {},
+      ),
     );
 
     const projectId = new Types.ObjectId();

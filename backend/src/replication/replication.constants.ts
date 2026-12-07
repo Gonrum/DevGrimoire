@@ -27,6 +27,8 @@ export const REPL_SYNC_INTERVAL_SEC = 'replication.syncIntervalSec';
 export const REPL_LOG_RETENTION_DAYS = 'replication.log.retentionDays';
 /** Engine selector: 'legacy' (fire-on-emit) | 'log' (change-stream log). Migration flag. */
 export const REPL_ENGINE = 'replication.engine';
+/** 'true' → hold the wake-up socket to the peer (M-41, T-369; peer role). */
+export const REPL_REALTIME = 'replication.realtime';
 /** ISO timestamp of the last completed sync cycle (status/heartbeat). */
 export const REPL_LAST_SYNC_CYCLE = 'replication.lastSyncCycle';
 
@@ -56,6 +58,8 @@ export const RECEIVING_ROLES: ReadonlySet<ReplicationRole> = new Set(['slave', '
 export interface ReplicationPayload {
   event: {
     projectId: string | null;
+    /** Customer scope (M-41). Older peers omit it. */
+    customerId?: string | null;
     entity: string;
     action: 'created' | 'updated' | 'deleted';
     entityId: string;
@@ -86,6 +90,8 @@ export interface ReplicationConfig {
   /** Active replication engine: 'legacy' (fire-on-emit) | 'log' (change-stream
    *  log). Default 'legacy'; 'log' silences the legacy engine (Plan 4 cutover). */
   engine: 'legacy' | 'log';
+  /** Wake-up socket to the peer (peer role): sync right after a change there. */
+  realtime: boolean;
 }
 
 export interface ReplicationStatus {

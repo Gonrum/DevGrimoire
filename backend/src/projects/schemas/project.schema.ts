@@ -52,19 +52,23 @@ export class Project {
   gitRepositories: GitRepository[];
 
   /**
-   * Replication opt-in per project. When `enabled: true`, this project's
-   * changes are pushed to / accepted from configured peer/slave. Default is
-   * implicit (undefined = not replicated) so adding the feature doesn't
-   * suddenly leak data from existing installations.
+   * Replication opt-in per project. `direction` is the authoritative value
+   * (off/push/pull/both, seen from this instance, M-41); `enabled` is derived
+   * (`direction !== 'off'`) and kept for older peers and existing queries.
+   * A document without `direction` is read from `enabled` (true = both).
+   * Default is implicit (undefined = not replicated) so the feature never
+   * leaks data from existing installations. Instance-local: replication
+   * never overwrites it.
    */
   @Prop({
     type: {
       enabled: { type: Boolean, default: false },
+      direction: { type: String, enum: ['off', 'push', 'pull', 'both'] },
       _id: false,
     },
     default: undefined,
   })
-  replicationConfig?: { enabled: boolean };
+  replicationConfig?: { enabled: boolean; direction?: 'off' | 'push' | 'pull' | 'both' };
 
   // `timestamps: true` legt diese Felder zur Laufzeit an, deklariert sie aber
   // nicht am Typ — Leser brauchten dafür `as unknown as { createdAt?: Date }`.

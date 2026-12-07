@@ -33,6 +33,7 @@ export function toSyncEntry(logDoc: Record<string, unknown>): SyncLogEntry {
     projectIds: isUnknownArray(logDoc.projectIds)
       ? logDoc.projectIds.map((p) => idToString(p) ?? '')
       : null,
+    customerId: idToString(logDoc.customerId) ?? null,
     document: isRecord(logDoc.document) ? logDoc.document : null,
     updatedAtMs: logDoc.updatedAtMs == null ? null : Number(logDoc.updatedAtMs),
     deletedAtMs: logDoc.deletedAtMs == null ? null : Number(logDoc.deletedAtMs),

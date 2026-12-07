@@ -30,6 +30,12 @@ export class ReplicationLog {
   @Prop({ type: [String], default: null })
   projectIds: string[] | null;
 
+  /** Customer scope (M-41): the customer itself for `customers`, else the
+   *  document's `customerId`. Routes customer-scoped entries and the
+   *  customer↔project link (which needs both ends). */
+  @Prop({ type: String, default: null })
+  customerId: string | null;
+
   @Prop({ type: MongooseSchema.Types.Mixed, default: null })
   document: Record<string, unknown> | null;
 

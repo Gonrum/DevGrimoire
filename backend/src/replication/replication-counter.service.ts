@@ -28,4 +28,20 @@ export class ReplicationCounterService {
       .exec();
     return doc.seq;
   }
+
+  /**
+   * Reserve `count` consecutive sequence numbers in one round trip and return
+   * the first. Used by the backfill, which writes many entries at once.
+   */
+  async reserve(count: number): Promise<number> {
+    const n = Math.max(1, Math.floor(count));
+    const doc = await this.counterModel
+      .findOneAndUpdate(
+        { key: COUNTER_KEY },
+        { $inc: { seq: n } },
+        { new: true, upsert: true },
+      )
+      .exec();
+    return doc.seq - n + 1;
+  }
 }

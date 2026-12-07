@@ -24,10 +24,29 @@ export interface ReplicatedCollection {
    *  abweicht — diese Keys sind Übertragungsformat und dürfen sich nicht
    *  ändern (`check:replication-entity-maps` friert sie ein). */
   exportKey?: string;
+  /** Replication root (M-41): the container whose own `_id` is the scope.
+   *  `project` for projects, `customer` for customers. Every other entity is
+   *  scoped through its `projectId`/`projectIds`/`customerId` fields. */
+  root?: 'project' | 'customer';
+  /** Business key used to merge two independently created containers of the
+   *  same name (M-41). Only roots carry one; both have a unique name index. */
+  businessKeyField?: string;
 }
 
 export const REPLICATED_COLLECTIONS: ReplicatedCollection[] = [
-  { className: 'Project', entity: 'project', collection: 'projects', appendOnly: false, exportKey: 'project' },
+  { className: 'Project', entity: 'project', collection: 'projects', appendOnly: false, exportKey: 'project', root: 'project', businessKeyField: 'name' },
+  /*
+   * Customer scope (M-41, T-368). A customer and its contacts flow when the
+   * customer's own direction allows it. Customer-scoped todos, recurring
+   * tasks, environments, secrets, souls and harnesses need no entry of their
+   * own: they live in the project collections below and are routed by their
+   * `customerId` when they carry no `projectId`.
+   */
+  { className: 'Customer', entity: 'customer', collection: 'customers', appendOnly: false, exportKey: 'customer', root: 'customer', businessKeyField: 'name' },
+  { className: 'Contact', entity: 'contact', collection: 'contacts', appendOnly: false },
+  /* A link only flows when BOTH ends allow the direction — otherwise it would
+   * point at a project or customer the receiver never gets. */
+  { className: 'CustomerProjectLink', entity: 'customer-project', collection: 'customerprojectlinks', appendOnly: false },
   { className: 'Todo', entity: 'todo', collection: 'todos', appendOnly: false },
   { className: 'Session', entity: 'session', collection: 'sessions', appendOnly: false },
   { className: 'Knowledge', entity: 'knowledge', collection: 'knowledges', appendOnly: false, exportKey: 'knowledge' },
@@ -86,8 +105,8 @@ export const EXCLUDED_COLLECTIONS: { className: string; reason: string }[] = [
   { className: 'ChatSession', reason: 'Lokale Chat-Sessions mit instanzgebundenen LLM-Endpoints' },
   { className: 'ChatActivity', reason: 'Chat-Aktivitätslog, instanzlokal' },
   { className: 'Counter', reason: 'Interne Sequenz-Zähler — instanzlokal, würde Nummern-Kollisionen erzeugen' },
-  { className: 'CustomerProjectLink', reason: 'Customer-Domäne, separate Replikations-Entscheidung außerhalb dieses Features' },
   { className: 'Healthcheck', reason: 'Customer-skopiertes Monitoring, kein Projekt-Inhalt' },
+  { className: 'HealthcheckHistory', reason: 'Messwerte der lokalen Healthchecks (TTL 30 Tage) — instanzlokal wie Healthcheck' },
   { className: 'LogEntry', reason: 'Hochvolumige lokale Diagnose-Logs — nicht projekt-inhaltlich' },
   { className: 'ReplicationDeadletter', reason: 'Interne Engine-Collection (Deadletter-Store) — darf sich nicht selbst replizieren' },
   { className: 'ReplicationLog', reason: 'Das Replikations-Log selbst (trägt projectId für Opt-in-Filterung) — interne Engine-Collection, darf sich nicht selbst replizieren (Rekursion)' },
@@ -157,4 +176,14 @@ export function replicatedCollectionNames(): string[] {
 
 export function appendOnlyCollections(): Set<string> {
   return APPEND_ONLY;
+}
+
+/** The collection that links customers and projects (needs both ends). */
+export const LINK_COLLECTION = 'customerprojectlinks';
+
+/** Root collection of a scope kind (`projects` / `customers`). */
+export function rootCollection(kind: 'project' | 'customer'): string {
+  const hit = REPLICATED_COLLECTIONS.find((c) => c.root === kind);
+  if (!hit) throw new Error(`no replication root for ${kind}`);
+  return hit.collection;
 }

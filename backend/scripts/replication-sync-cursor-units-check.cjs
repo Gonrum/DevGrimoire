@@ -10,6 +10,9 @@ const {
   isEntryOptedIn,
 } = require('../dist/replication/replication-sync-cursor.helpers');
 
+/** selectSendSet takes a predicate since M-41; the project-set form is the old opt-in. */
+const optIn = (set) => (e) => isEntryOptedIn(e, set);
+
 let passed = 0;
 let failed = 0;
 function check(label, fn) {
@@ -37,11 +40,11 @@ check('selectSendSet keeps self-origin opted-in', () => {
     entry(3, SELF, 'p2'),   // drop: not opted-in
     entry(4, SELF, null),   // drop: no projectId
     entry(5, SELF, 'p1'),   // keep
-  ], SELF, en);
+  ], SELF, optIn(en));
   assert.deepEqual(out.map((e) => e.seq), [1, 5]);
 });
 check('selectSendSet empty when no self-origin opted-in', () => {
-  const out = selectSendSet([entry(1, PEER, 'p1'), entry(2, SELF, 'p2')], SELF, new Set(['p1']));
+  const out = selectSendSet([entry(1, PEER, 'p1'), entry(2, SELF, 'p2')], SELF, optIn(new Set(['p1'])));
   assert.deepEqual(out, []);
 });
 check('selectSendSet excludes deadlettered eventIds', () => {
@@ -49,7 +52,7 @@ check('selectSendSet excludes deadlettered eventIds', () => {
   const out = selectSendSet([
     entry(1, SELF, 'p1'),
     entry(2, SELF, 'p1'),
-  ], SELF, en, new Set(['e1']));  // e1 = entry(1)'s eventId
+  ], SELF, optIn(en), new Set(['e1']));  // e1 = entry(1)'s eventId
   assert.deepEqual(out.map((e) => e.seq), [2]);
 });
 
@@ -115,11 +118,11 @@ check('isEntryOptedIn: empty → false', () => {
   assert.equal(isEntryOptedIn({ projectId: null, projectIds: [] }, new Set(['p1'])), false);
 });
 check('selectSendSet: multi-project entry opted-in via one enabled project', () => {
-  const out = selectSendSet([multiEntry(1, SELF, ['pX', 'p1'])], SELF, new Set(['p1']));
+  const out = selectSendSet([multiEntry(1, SELF, ['pX', 'p1'])], SELF, optIn(new Set(['p1'])));
   assert.deepEqual(out.map((e) => e.seq), [1]);
 });
 check('selectSendSet: multi-project entry with no enabled project is dropped', () => {
-  const out = selectSendSet([multiEntry(1, SELF, ['pX'])], SELF, new Set(['p1']));
+  const out = selectSendSet([multiEntry(1, SELF, ['pX'])], SELF, optIn(new Set(['p1'])));
   assert.deepEqual(out, []);
 });
 

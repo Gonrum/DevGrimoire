@@ -2011,14 +2011,31 @@ export interface ReplicationConfig {
   instanceId: string;
   /** Active engine: 'legacy' (fire-on-emit) | 'log' (change-stream log). */
   engine?: 'legacy' | 'log';
+  /** Wake-up socket to the peer (peer role, M-41). */
+  realtime?: boolean;
 }
+
+/** Per-container direction (M-41): off, only send, only receive, both. */
+export type ReplicationDirection = 'off' | 'push' | 'pull' | 'both';
+export const REPLICATION_DIRECTIONS: readonly ReplicationDirection[] = ['off', 'push', 'pull', 'both'];
 
 export interface ReplicationProjectEntry {
   _id: string;
   name: string;
   active: boolean;
   favorite: boolean;
+  direction: ReplicationDirection;
   replicationEnabled: boolean;
+}
+
+export interface ReplicationCustomerEntry {
+  _id: string;
+  name: string;
+  status: string;
+  direction: ReplicationDirection;
+  replicationEnabled: boolean;
+  /** Linked projects (non-archived links). */
+  projectIds: string[];
 }
 
 export interface RemoteProjectEntry {
@@ -2026,9 +2043,45 @@ export interface RemoteProjectEntry {
   name: string;
   active: boolean;
   favorite: boolean;
+  remoteDirection: ReplicationDirection;
   remoteReplicationEnabled: boolean;
   existsLocally: boolean;
+  localDirection: ReplicationDirection;
   localReplicationEnabled: boolean;
+}
+
+export interface RemoteCustomerEntry {
+  _id: string;
+  name: string;
+  status: string;
+  remoteDirection: ReplicationDirection;
+  existsLocally: boolean;
+  localDirection: ReplicationDirection;
+}
+
+export interface ReplicationRealtimeStatus {
+  enabled: boolean;
+  state: 'disabled' | 'connecting' | 'connected' | 'backoff';
+  connectedSince: string | null;
+  lastWakeAt: string | null;
+  lastError: string | null;
+  nextRetryAt: string | null;
+  serverClients: number;
+  lastPull: string | null;
+  lastSyncCycle: string | null;
+  lwwSkips: number;
+  merges: number;
+  conflicts: number;
+}
+
+export interface ReplicationMergeEntry {
+  kind: string;
+  action: 'rekeyed' | 'kept-local' | 'conflict';
+  fromId: string;
+  toId: string;
+  name: string;
+  reason: string;
+  createdAt?: string;
 }
 
 export interface ReplicationStatus {
@@ -3676,11 +3729,30 @@ export const api = {
       request<ReplicationConfig>('/replication/config', { method: 'PUT', body: JSON.stringify(data) }),
     getStatus: () => request<ReplicationStatus>('/replication/status'),
     listProjects: () => request<ReplicationProjectEntry[]>('/replication/projects'),
-    setProjectReplication: (id: string, enabled: boolean) =>
-      request<{ _id: string; name: string; replicationEnabled: boolean }>(
+    setProjectDirection: (id: string, direction: ReplicationDirection) =>
+      request<{ _id: string; name: string; direction: ReplicationDirection }>(
         `/replication/projects/${id}`,
-        { method: 'PATCH', body: JSON.stringify({ enabled }) },
+        { method: 'PATCH', body: JSON.stringify({ direction }) },
       ),
+    listCustomers: () => request<ReplicationCustomerEntry[]>('/replication/customers'),
+    setCustomerDirection: (id: string, direction: ReplicationDirection) =>
+      request<{ _id: string; name: string; direction: ReplicationDirection }>(
+        `/replication/customers/${id}`,
+        { method: 'PATCH', body: JSON.stringify({ direction }) },
+      ),
+    listRemoteCustomers: () => request<RemoteCustomerEntry[]>('/replication/remote-customers'),
+    setRemoteDirection: (
+      kind: 'project' | 'customer',
+      id: string,
+      remoteDirection: ReplicationDirection,
+      localDirection: ReplicationDirection,
+    ) =>
+      request<{ triggered: boolean; message: string }>(
+        `/replication/import-${kind}/${id}`,
+        { method: 'POST', body: JSON.stringify({ remoteDirection, localDirection }) },
+      ),
+    getRealtime: () => request<ReplicationRealtimeStatus>('/replication/realtime'),
+    listMerges: () => request<ReplicationMergeEntry[]>('/replication/merges'),
     testConnection: () =>
       request<{ success: boolean; latency: number; error?: string }>('/replication/test-connection', { method: 'POST' }),
     triggerFullSync: (projectId?: string) => {
@@ -3701,11 +3773,6 @@ export const api = {
       request<{ cleared: number }>('/replication/queue/clear-failed', { method: 'POST' }),
     listRemoteProjects: () =>
       request<RemoteProjectEntry[]>('/replication/remote-projects'),
-    importProjectFromPeer: (id: string) =>
-      request<{ triggered: boolean; projectId: string; message: string }>(
-        `/replication/import-project/${id}`,
-        { method: 'POST' },
-      ),
     // ── Change-stream log engine ──
     getSyncStatus: () => request<ReplSyncStatus>('/replication/sync/status'),
     syncNow: () => request<ReplSyncCycleResult>('/replication/sync/now', { method: 'POST' }),

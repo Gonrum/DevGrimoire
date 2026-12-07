@@ -89,8 +89,10 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { isRecord } from './common/narrow';
 import { RequestContext, RequestUser } from './common/request-context';
 import { actorFromApiKey, actorFromUser } from './common/actor-scope';
+import { ReplicationRealtimeService } from './replication/replication-realtime.service';
+import { REALTIME_ROUTE, mayUseReplicationSocket } from './replication/replication-realtime.helpers';
 import { actorMayWriteContent } from './common/scope-guard';
-import { actorCanAccessProject } from './common/permissions';
+import { Permission, actorCanAccessProject, actorMay } from './common/permissions';
 import { resolveTrustProxy } from './common/trust-proxy';
 import { EventsBusService, QuestionEvent } from './events/events-bus.service';
 import { ProjectChangeEvent } from './events/project-event';
@@ -1016,6 +1018,40 @@ async function bootstrap() {
         },
       })));
     });
+  }));
+
+  // ─── Replication wake-up socket (M-41, T-369) ───────────────────────
+  // A peer holds this socket open and syncs as soon as we report "changed".
+  // Only an API key (Authorization header — the peer is a server, not a
+  // browser) that the REST replication routes would also admit: admin,
+  // unrestricted scope, replication permission, no MCP-only allowlist.
+  const replicationRealtime = app.get(ReplicationRealtimeService);
+  const replApiKeys = app.get(ApiKeysService);
+  httpServer.on('upgrade', onUpgradeAsync(async (req: import('http').IncomingMessage, socket: import('net').Socket, head: Buffer) => {
+    const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    if (!REALTIME_ROUTE.test(url.pathname)) return;
+    const reject = (status: number, msg: string) => {
+      socket.write(`HTTP/1.1 ${status} ${msg}\r\nContent-Length: 0\r\n\r\n`);
+      socket.destroy();
+    };
+    if (authService.isAuthEnabled()) {
+      const header = req.headers.authorization;
+      if (!header?.startsWith('Bearer cv_')) return reject(401, 'Unauthorized');
+      const key = await replApiKeys.validate(header.slice(7));
+      if (!key) return reject(401, 'Unauthorized');
+      const owner = await authService.findUserById(key.userId.toString());
+      if (!owner || owner.active === false) return reject(401, 'Unauthorized');
+      const actor = actorFromApiKey(key, owner);
+      const allowed = mayUseReplicationSocket({
+        role: actor.role,
+        projectScopeMode: actor.projectScopeMode,
+        customerScopeMode: actor.customerScopeMode,
+        hasToolAllowlist: Array.isArray(key.allowedTools),
+        mayManageReplication: actorMay(actor, Permission.ADMIN_REPLICATION_MANAGE),
+      });
+      if (!allowed) return reject(403, 'Forbidden');
+    }
+    replicationRealtime.acceptUpgrade(req, socket, head);
   }));
 
   // ─── WebSocket multiplex bus for live events ─────────────────────────

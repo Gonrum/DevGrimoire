@@ -31,6 +31,7 @@ function loadCompiled(rel) {
 }
 
 const { ReplicationReceiveService } = loadCompiled('replication/replication-receive.service.js');
+const { ReplicationInboundService } = loadCompiled('replication/replication-inbound.service.js');
 const { compareLww } = loadCompiled('replication/replication-log.helpers.js');
 const { REPL_INSTANCE_ID } = loadCompiled('replication/replication.constants.js');
 const { ObjectId } = require(path.resolve(__dirname, '..', 'node_modules', 'mongodb'));
@@ -59,14 +60,20 @@ function makeInstance(instanceId) {
         findOne: async (f) => docs.get(String(f._id)) ?? null,
         deleteOne: async (f) => { docs.delete(String(f._id)); return { deletedCount: 1 }; },
         replaceOne: async (f, doc) => { docs.set(String(f._id), { _id: f._id, ...doc }); return {}; },
+        updateOne: async () => ({}),
       });
     }
     return collections.get(name);
   };
   const settings = { get: async (k) => (k === REPL_INSTANCE_ID ? instanceId : null) };
-  const projects = { isReplicationEnabled: async () => true };
   const minio = { isEnabled: () => false };
-  const svc = new ReplicationReceiveService({ db: { collection: coll } }, settings, minio, projects);
+  // M-41: the shared inbound path, for real — only the scope snapshot (the
+  // project accepts both directions) and the alias table are stubbed.
+  const connection = { db: { collection: coll } };
+  const scope = { snapshot: async () => ({ projects: new Map([[String(PROJECT), 'both']]), customers: new Map() }) };
+  const merge = { resolveAlias: async (_k, id) => id, remapDocument: async () => {} };
+  const inbound = new ReplicationInboundService(connection, scope, merge, {});
+  const svc = new ReplicationReceiveService(connection, settings, minio, inbound);
   return { svc, todos: coll('todos'), instanceId };
 }
 
@@ -103,7 +110,7 @@ const deletePayload = (from, id, at) => ({
   await check('H-33: verspätetes Delete trifft eine lokal NEUERE Fassung -> übersprungen', async () => {
     const a = makeInstance(ID_A);
     const id = new ObjectId();
-    a.todos._docs.set(String(id), { _id: id, title: 'neu angelegt', updatedAt: new Date('2026-10-12T12:00:00Z') });
+    a.todos._docs.set(String(id), { _id: id, projectId: PROJECT, title: 'neu angelegt', updatedAt: new Date('2026-10-12T12:00:00Z') });
     const res = await a.svc.applyChange(deletePayload(ID_B, id, new Date('2026-10-12T11:00:00Z')));
     assert.equal(res.applied, false);
     assert.match(res.reason, /LWW/);
@@ -113,7 +120,7 @@ const deletePayload = (from, id, at) => ({
   await check('H-33: Delete nach der letzten lokalen Änderung -> angewendet', async () => {
     const a = makeInstance(ID_A);
     const id = new ObjectId();
-    a.todos._docs.set(String(id), { _id: id, title: 'alt', updatedAt: new Date('2026-10-12T10:00:00Z') });
+    a.todos._docs.set(String(id), { _id: id, projectId: PROJECT, title: 'alt', updatedAt: new Date('2026-10-12T10:00:00Z') });
     const res = await a.svc.applyChange(deletePayload(ID_B, id, new Date('2026-10-12T11:00:00Z')));
     assert.equal(res.applied, true);
     assert.ok(!a.todos._docs.has(String(id)));

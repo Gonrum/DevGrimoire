@@ -81,8 +81,11 @@ function routesOf(controllerClass) {
 // für Admins rendert — ein Gate bricht also keine UI.
 const ADMIN_ONLY = new Set([
   'PATCH projects/:id',
+  'PATCH customers/:id',
   'GET remote-projects',
+  'GET remote-customers',
   'POST import-project/:id',
+  'POST import-customer/:id',
   'PUT config',
   'POST gc/run',
   'POST deadletter/:id/replay',
@@ -107,6 +110,8 @@ const PEER_FACING = new Set([
   'POST sync/receive',
   'GET sync/pull',
   'GET status',
+  // M-41: the peer asks us to re-send a container whose inbound opened up.
+  'POST sync/backfill',
 ]);
 
 // Readable UI states used only by the admin settings page. The whole
@@ -114,6 +119,9 @@ const PEER_FACING = new Set([
 // so every route stays explicitly classified.
 const UNGATED_UI = new Set([
   'GET projects',
+  'GET customers',
+  'GET merges',
+  'GET realtime',
   'GET config',
   'GET sync/status',
   'GET deadletter',

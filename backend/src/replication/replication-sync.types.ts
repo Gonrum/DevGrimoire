@@ -13,6 +13,9 @@ export interface SyncLogEntry {
   projectId: string | null;
   /** Multi-project entities: their project array (null for single-project). */
   projectIds: string[] | null;
+  /** Customer scope (M-41). Optional on the wire: an older peer omits it and
+   *  the receiver falls back to the document's own `customerId`. */
+  customerId?: string | null;
   document: Record<string, unknown> | null;
   updatedAtMs: number | null;
   deletedAtMs: number | null;
@@ -34,6 +37,12 @@ export type ApplyOutcome =
   | 'skipped_echo'
   | 'skipped_notreplicated'
   | 'skipped_invalid'
+  /** Business-key merge (M-41): the incoming container lost to a local
+   *  namesake; the local one is kept and aliased. Terminal. */
+  | 'skipped_merged'
+  /** Unique-key conflict the receiver resolved in favour of its own document
+   *  (e.g. a todo number); the origin renumbers and resends. Terminal. */
+  | 'skipped_conflict'
   | 'error_transient';
 
 /** Per-entry apply outcome (drives appliedThrough on the receiver + the

@@ -6,7 +6,9 @@ import { SettingsService } from '../settings/settings.service';
 import { ReplicationLog, ReplicationLogDocument } from './schemas/replication-log.schema';
 import { ReplicationApplied, ReplicationAppliedDocument } from './schemas/replication-applied.schema';
 import { ReplicationCounterService } from './replication-counter.service';
-import { isReplicatedCollection, getReplicatedByCollection, replicatedCollectionNames } from './replication-collections';
+import { isReplicatedCollection, replicatedCollectionNames } from './replication-collections';
+import { extractRefs } from './replication-scope.helpers';
+import { ReplicationLogMutex } from './replication-log-mutex';
 import { mapOperation, deriveEventId, makeAppliedKey } from './replication-log.helpers';
 import { ReplDoc, errorMessage, isRecord, mongoErrorCode } from './replication-narrow.helpers';
 import { REPL_WATCHER_RESUME_TOKEN, REPL_INSTANCE_ID, REPL_WATCHER_HEARTBEAT, REPL_FULL_SYNC_CRON } from './replication.constants';
@@ -124,6 +126,14 @@ export class ReplicationLogWriterService implements OnModuleInit, OnModuleDestro
    * und ein späterer Oplog-Rollover darf dann wieder selbst heilen.
    */
   private freshRestarts = 0;
+  /** Called after each durable log append (M-41 realtime wake-up).
+   *  `localOrigin` is false for changes this instance applied from the peer. */
+  private onAppended: ((localOrigin: boolean) => void) | null = null;
+
+  /** Register the single listener that is told about new log entries. */
+  setAppendListener(listener: ((localOrigin: boolean) => void) | null): void {
+    this.onAppended = listener;
+  }
 
   constructor(
     @InjectConnection() private readonly connection: Connection,
@@ -131,6 +141,7 @@ export class ReplicationLogWriterService implements OnModuleInit, OnModuleDestro
     @InjectModel(ReplicationApplied.name) private appliedModel: Model<ReplicationAppliedDocument>,
     private counter: ReplicationCounterService,
     private settingsService: SettingsService,
+    private logMutex: ReplicationLogMutex,
   ) {
     this.standalone = process.env.MONGODB_STANDALONE === 'true';
   }
@@ -398,7 +409,7 @@ export class ReplicationLogWriterService implements OnModuleInit, OnModuleDestro
       const preImage =
         ('fullDocumentBeforeChange' in change ? change.fullDocumentBeforeChange : null) ?? null;
       const refDoc = op === 'delete' ? preImage : fullDoc;
-      const { projectId, projectIds } = this.extractProjectRefs(coll, refDoc, documentId);
+      const { projectId, projectIds, customerId } = extractRefs(coll, documentId, refDoc);
       const updatedAtMs = this.toMs(fullDoc?.updatedAt);
       const deletedAtMs = op === 'delete' ? clusterTimeMs : null;
 
@@ -412,31 +423,36 @@ export class ReplicationLogWriterService implements OnModuleInit, OnModuleDestro
         if (hit) origin = hit.originInstanceId;
       }
 
-      // seq assigned before insert; a duplicate eventId (11000, resume replay) discards this number — harmless gap, see schema.
-      const seq = await this.counter.nextSeq();
-
-      try {
-        await this.logModel.create({
-          seq,
-          eventId,
-          op,
-          collection: coll,
-          documentId,
-          projectId,
-          projectIds,
-          document: op === 'upsert' ? fullDoc : null,
-          updatedAtMs,
-          deletedAtMs,
-          originInstanceId: origin,
-        });
-      } catch (err) {
-        // Duplicate eventId (idempotent re-process after resume) — safe to skip.
-        if (mongoErrorCode(err) === 11000) {
-          this.logger.debug(`Duplicate eventId ${eventId} — skipped`);
-        } else {
-          throw err;
+      // seq assigned before insert; a duplicate eventId (11000, resume replay)
+      // discards this number — harmless gap, see schema. The mutex keeps
+      // allocation + insert atomic against the backfill writer (M-41).
+      await this.logMutex.runExclusive(async () => {
+        const seq = await this.counter.nextSeq();
+        try {
+          await this.logModel.create({
+            seq,
+            eventId,
+            op,
+            collection: coll,
+            documentId,
+            projectId,
+            projectIds,
+            customerId,
+            document: op === 'upsert' ? fullDoc : null,
+            updatedAtMs,
+            deletedAtMs,
+            originInstanceId: origin,
+          });
+        } catch (err) {
+          // Duplicate eventId (idempotent re-process after resume) — safe to skip.
+          if (mongoErrorCode(err) === 11000) {
+            this.logger.debug(`Duplicate eventId ${eventId} — skipped`);
+          } else {
+            throw err;
+          }
         }
-      }
+      });
+      this.onAppended?.(origin === self);
 
       // Persist resume token AFTER the entry is durable.
       if (change._id) {
@@ -445,36 +461,6 @@ export class ReplicationLogWriterService implements OnModuleInit, OnModuleDestro
     } catch (err) {
       this.logger.error(`Failed to write replication log entry: ${errorMessage(err)}`);
     }
-  }
-
-  /** Project references for the log entry. Single-project: `projectId` set,
-   *  `projectIds` null. Multi-project (multiProject registry flag): `projectId`
-   *  null, `projectIds` = the doc's projectIds array. The projects collection
-   *  itself uses its own _id as projectId. */
-  private extractProjectRefs(coll: string, doc: ReplDoc | null, documentId: string): {
-    projectId: string | null;
-    projectIds: string[] | null;
-  } {
-    const entry = getReplicatedByCollection(coll);
-    if (entry?.entity === 'project') return { projectId: documentId, projectIds: null };
-    if (entry?.multiProject) {
-      // ResearchTopic nests its opt-in project list under `scope.projectIds[]`
-      // (part of the run-scope object) rather than a top-level `projectIds[]`.
-      // Entity-specific so a future top-level multiProject entity takes the
-      // generic (top-level) path unchanged.
-      // ResearchTopic verschachtelt seine Opt-in-Liste unter `scope.projectIds[]`.
-      const scope = doc?.scope;
-      const nested = isRecord(scope) ? scope.projectIds : undefined;
-      const raw = entry.entity === 'research-topic' ? nested : doc?.projectIds;
-      // Ein eigenes Prädikat statt `Array.isArray`: das verengt ein `unknown`
-      // zu `any[]` und würde die unsafe-Findings auf den Elementen zurückholen.
-      const arr: unknown[] = isUnknownArray(raw) ? raw : [];
-      return {
-        projectId: null,
-        projectIds: arr.map((p) => idToPlainString(p) ?? '').filter((p) => p !== ''),
-      };
-    }
-    return { projectId: idToPlainString(doc?.projectId) ?? null, projectIds: null };
   }
 
   private toMs(value: unknown): number | null {

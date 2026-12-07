@@ -2,18 +2,19 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Connection, Model } from 'mongoose';
 import { SettingsService } from '../settings/settings.service';
-import { ProjectsService } from '../projects/projects.service';
+import { ReplicationInboundService, InboundBatch } from './replication-inbound.service';
 import { ReplicationApplied, ReplicationAppliedDocument } from './schemas/replication-applied.schema';
 import { isReplicatedCollection } from './replication-collections';
 import { compareLww, makeAppliedKey } from './replication-log.helpers';
 import { toMs } from './replication-sync.helpers';
-import { entryProjectIds } from './replication-sync-cursor.helpers';
 import { SyncLogEntry, SyncEntryResult } from './replication-sync.types';
 import { REPL_INSTANCE_ID } from './replication.constants';
 import { ReplDoc, errorMessage, isRecord } from './replication-narrow.helpers';
 import { isUnknownArray } from '../common/tool-args';
 
-/** ObjectId-typed fields that arrive as strings over JSON and must be cast back. */
+/** ObjectId-typed fields that arrive as strings over JSON and must be cast
+ *  back. Kept as a first pass for collections without a registered model; the
+ *  schema cast (`castDocument`) handles the rest. */
 // `changelogId` (M-50): fehlte, Milestones kamen beim Peer mit String-Id an —
 // live 205 von 299 Milestones. Die Eindeutigkeitsprüfung „ein Changelog pro
 // Milestone" fragt per ObjectId und fand diese Werte nie.
@@ -23,13 +24,19 @@ const OBJECTID_FIELDS = ['projectId', 'customerId', 'milestoneId', 'entityId', '
 export class ReplicationSyncApplyService {
   private readonly logger = new Logger(ReplicationSyncApplyService.name);
   private selfInstanceId: string | null = null;
+  /** LWW skips since process start (status line, M-41). */
+  private lwwSkips = 0;
 
   constructor(
     @InjectConnection() private readonly connection: Connection,
     @InjectModel(ReplicationApplied.name) private appliedModel: Model<ReplicationAppliedDocument>,
     private settingsService: SettingsService,
-    private projectsService: ProjectsService,
+    private inbound: ReplicationInboundService,
   ) {}
+
+  getLwwSkipCount(): number {
+    return this.lwwSkips;
+  }
 
   private async getSelfInstanceId(): Promise<string | null> {
     if (this.selfInstanceId) return this.selfInstanceId;
@@ -37,34 +44,17 @@ export class ReplicationSyncApplyService {
     return this.selfInstanceId;
   }
 
-  /** Opt-in: the entry's project must exist locally AND be replication-enabled.
-   *  Bootstrap exception: an incoming `projects` upsert whose own
-   *  replicationConfig.enabled === true is allowed (the project may not exist
-   *  locally yet). */
-  private async isAllowed(entry: SyncLogEntry): Promise<{ ok: boolean; reason?: string }> {
-    // Bootstrap: an incoming `projects` upsert enabling itself (project may not
-    // exist locally yet).
-    if (entry.collection === 'projects' && entry.op === 'upsert') {
-      // `isRecord` prüft die Form, statt sie zu behaupten. Ein
-      // Nicht-Objekt-`replicationConfig` erfüllte `cfg?.enabled === true`
-      // vorher genauso wenig — gleiche Menge Bootstrap-Payloads.
-      const cfg = entry.document?.replicationConfig;
-      if (isRecord(cfg) && cfg.enabled === true) return { ok: true };
-    }
-    const pids = entryProjectIds(entry);
-    if (pids.length === 0) return { ok: false, reason: 'no projectId' };
-    // Opted-in if ANY of the entry's projects exists locally AND is enabled.
-    for (const pid of pids) {
-      try {
-        if (await this.projectsService.isReplicationEnabled(pid)) return { ok: true };
-      } catch {
-        // project not found locally — try the next one
-      }
-    }
-    return { ok: false, reason: 'no enabled project locally — bootstrap required' };
+  /** Scope state for a run of entries (one push batch / pull page). */
+  beginBatch(): Promise<InboundBatch> {
+    return this.inbound.beginBatch();
   }
 
-  async applyEntry(entry: SyncLogEntry): Promise<SyncEntryResult> {
+  /**
+   * Apply one log entry. `batch` should span the entries of one push batch or
+   * pull page, so a container bootstrapped by an earlier entry admits its
+   * members in the same batch; without it a fresh scope snapshot is loaded.
+   */
+  async applyEntry(entry: SyncLogEntry, batch?: InboundBatch): Promise<SyncEntryResult> {
     const seq = entry.seq;
 
     // Defensive echo guard (the server already filters origin==self out, but a
@@ -76,22 +66,27 @@ export class ReplicationSyncApplyService {
     if (!isReplicatedCollection(entry.collection)) {
       return { seq, applied: false, outcome: 'skipped_notreplicated', reason: `not a replicated collection: ${entry.collection}` };
     }
-    const allowed = await this.isAllowed(entry);
-    if (!allowed.ok) return { seq, applied: false, outcome: 'skipped_optin', reason: allowed.reason };
 
     const db = this.connection.db;
     if (!db) return { seq, applied: false, outcome: 'error_transient', reason: 'db unavailable' };
-    const { ObjectId } = await import('mongodb');
-    // Explizites TSchema: ohne das ist jedes Feld des gelesenen Dokuments `any`
-    // — hier, an der Apply-Grenze zur fremden Instanz, der schlechteste Ort
-    // dafür. `ReplDoc` bleibt bewusst offen (alle Felder optional, `unknown`).
-    const coll = db.collection<ReplDoc>(entry.collection);
-
-    let oid: InstanceType<typeof ObjectId>;
-    try { oid = new ObjectId(entry.documentId); }
-    catch { return { seq, applied: false, outcome: 'skipped_invalid', reason: 'invalid documentId' }; }
 
     try {
+      const inboundBatch = batch ?? (await this.inbound.beginBatch());
+      const admission = await this.inbound.admit(inboundBatch, {
+        collection: entry.collection,
+        documentId: entry.documentId,
+        op: entry.op,
+        document: entry.document ? { ...entry.document } : null,
+        peerInstanceId: entry.originInstanceId,
+      });
+      if (!admission.ok) return { seq, applied: false, outcome: admission.outcome, reason: admission.reason };
+
+      const { ObjectId } = await import('mongodb');
+      // Explicit TSchema: otherwise every field of the read document is `any`
+      // — here, at the apply border to another instance, the worst place.
+      const coll = db.collection<ReplDoc>(entry.collection);
+      const oid = new ObjectId(admission.documentId);
+
       // LWW: read the local doc's updatedAt once.
       const local = await coll.findOne({ _id: oid }, { projection: { updatedAt: 1 } });
       const localMs = local ? toMs(local.updatedAt) : null;
@@ -99,14 +94,16 @@ export class ReplicationSyncApplyService {
 
       if (entry.op === 'delete') {
         if (compareLww(localMs, entry.deletedAtMs, tieBreak) === 'skip') {
+          this.lwwSkips++;
           return { seq, applied: false, outcome: 'skipped_lww', reason: 'LWW: local newer than delete' };
         }
         await coll.deleteOne({ _id: oid });
         return { seq, applied: true, outcome: 'applied' };
       }
 
-      if (!entry.document) return { seq, applied: false, outcome: 'skipped_invalid', reason: 'no document for upsert' };
+      if (!admission.document) return { seq, applied: false, outcome: 'skipped_invalid', reason: 'no document for upsert' };
       if (compareLww(localMs, entry.updatedAtMs, tieBreak) === 'skip') {
+        this.lwwSkips++;
         return { seq, applied: false, outcome: 'skipped_lww', reason: 'LWW: local newer' };
       }
 
@@ -114,7 +111,7 @@ export class ReplicationSyncApplyService {
       // change stream tags the re-emitted log entry with the REMOTE origin
       // (→ filtered from push-back). Keyed by collection:_id:updatedAtMs.
       if (entry.updatedAtMs != null) {
-        const appliedKey = makeAppliedKey(entry.collection, entry.documentId, entry.updatedAtMs);
+        const appliedKey = makeAppliedKey(entry.collection, admission.documentId, entry.updatedAtMs);
         await this.appliedModel.updateOne(
           { appliedKey },
           { $set: { appliedKey, originInstanceId: entry.originInstanceId } },
@@ -122,7 +119,7 @@ export class ReplicationSyncApplyService {
         );
       }
 
-      const doc: Record<string, unknown> = { ...entry.document };
+      let doc: Record<string, unknown> = { ...admission.document };
       delete doc._id;
       // ObjectId ref fields arrive as strings over JSON — cast them back so BSON
       // comparisons + unique indexes work on the receiver. Unparseable values
@@ -134,16 +131,11 @@ export class ReplicationSyncApplyService {
       for (const f of OBJECTID_FIELDS) {
         if (typeof doc[f] === 'string') doc[f] = toOid(doc[f]);
       }
-      // `isUnknownArray` statt `Array.isArray`: letzteres verengt ein `unknown`
-      // zu `any[]` und macht damit jedes Element wieder ungeprüft. Die
-      // Cast-Logik selbst bleibt unverändert — `toOid` lässt Nicht-Strings und
-      // unparsebare Strings unangetastet, die Arrays behalten ihre Länge.
+      // `isUnknownArray` instead of `Array.isArray`: the latter narrows
+      // `unknown` to `any[]`. Arrays keep their length.
       if (isUnknownArray(doc.blockedBy)) doc.blockedBy = doc.blockedBy.map(toOid);
       if (isUnknownArray(doc.projectIds)) doc.projectIds = doc.projectIds.map(toOid);
-      // ResearchTopic nests its ObjectId ref arrays under `scope` (scope.projectIds,
-      // scope.customerIds) rather than at the top level. `scope` ist absichtlich
-      // dasselbe Objekt wie `entry.document.scope` (flache Kopie oben) — die
-      // Mutation muss dort ankommen, deshalb wird hier NICHT kopiert.
+      // ResearchTopic nests its ObjectId ref arrays under `scope`.
       const scope = doc.scope;
       if (isRecord(scope) && !Array.isArray(scope)) {
         for (const f of ['projectIds', 'customerIds']) {
@@ -151,9 +143,14 @@ export class ReplicationSyncApplyService {
           if (isUnknownArray(nested)) scope[f] = nested.map(toOid);
         }
       }
+      // M-41: the remaining references (todoId, environmentIds, …) via schema.
+      doc = this.inbound.castDocument(entry.collection, doc);
       this.normalizeTimestamps(doc);
 
-      await coll.replaceOne({ _id: oid }, doc, { upsert: true });
+      const written = await this.inbound.write(entry.collection, admission.documentId, doc);
+      if (written.outcome !== 'applied') {
+        return { seq, applied: false, outcome: written.outcome, reason: written.reason };
+      }
       return { seq, applied: true, outcome: 'applied' };
     } catch (err) {
       this.logger.error(`Sync apply failed (${entry.collection}/${entry.documentId}): ${errorMessage(err)}`);
