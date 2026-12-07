@@ -8,8 +8,14 @@ import {
   isKubeKind, isNamespaced, KubeApiGroup, KUBE_KIND_SPECS, KubeKind,
 } from './kube-kinds';
 import {
-  asString, KubeListRow, projectRow, redactSecret, stripHeavyMetadata, toYamlSafe,
+  asString, KubeListRow, projectRow, redactSecret, stripHeavyMetadata, toApplyYaml, toYamlSafe,
 } from './kube-normalize';
+import { isApplyableKind } from './kube-writes.service';
+
+/** apiVersion per API group, for the apply template's fallback. */
+const API_VERSION_OF_GROUP: Record<KubeApiGroup, string> = {
+  core: 'v1', apps: 'apps/v1', batch: 'batch/v1', networking: 'networking.k8s.io/v1',
+};
 import { isRecord } from '../common/narrow';
 
 const LIMIT_MAX = 500;
@@ -226,6 +232,23 @@ export class KubeResourcesService {
   async getYaml(clusterId: string, kindInput: string, name: string, namespace?: string): Promise<string> {
     const obj = await this.get(clusterId, kindInput, name, namespace);
     return toYamlSafe(obj);
+  }
+
+  /**
+   * Apply template of one object (T-501). Only for kinds the apply action
+   * accepts — a Secret is refused before the cluster is asked. Reads the raw
+   * object (not `get()`, which shortens annotations for display).
+   */
+  async getApplyYaml(clusterId: string, kindInput: string, name: string, namespace?: string): Promise<string> {
+    if (!isApplyableKind(kindInput)) {
+      throw new BadRequestException(`Für ${kindInput} gibt es keine Apply-Vorlage`);
+    }
+    const kind = kindInput;
+    if (!namespace) throw new BadRequestException(`${kind} braucht einen Namespace`);
+    const spec = KUBE_KIND_SPECS[kind];
+    const obj = await this.withConfig(clusterId, async (api) =>
+      this.callApi(api(spec.group), spec.read, { name, namespace }));
+    return toApplyYaml(obj, kind, API_VERSION_OF_GROUP[spec.group]);
   }
 
   private projectEvent(raw: unknown): KubeEventRow {

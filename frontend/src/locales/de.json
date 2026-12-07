@@ -3221,7 +3221,8 @@
         "overview": "Übersicht",
         "yaml": "YAML",
         "events": "Events",
-        "logs": "Logs"
+        "logs": "Logs",
+        "apply": "Anwenden"
       },
       "loadFailed": "Laden fehlgeschlagen",
       "noConditions": "Keine Conditions gemeldet.",
@@ -3248,6 +3249,16 @@
       "error": "Fehler",
       "ok": "ok",
       "more": "Weitere laden"
+    },
+    "apply": {
+      "hint": "Server-Side Apply als „devgrimoire“, ohne force: Hält ein anderer Feldbesitzer ein Feld, schlägt das Anwenden mit einem Konflikt fehl. Vorbelegt mit dem aktuellen Objekt ohne Serverfelder (status, managedFields, resourceVersion, uid, creationTimestamp).",
+      "editorLabel": "YAML für {{target}}",
+      "apply": "Anwenden",
+      "confirm": "YAML auf {{target}} anwenden?",
+      "ok": "{{target}}: {{count}} Objekt(e) angewendet.",
+      "reload": "Vom Cluster neu laden",
+      "unsaved": "Geändert, noch nicht angewendet",
+      "tooLarge": "Das YAML ist größer als 256 KiB."
     }
   },
   "harness": {

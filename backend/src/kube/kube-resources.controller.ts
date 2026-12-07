@@ -254,6 +254,25 @@ export class KubeResourcesController {
     return { yaml };
   }
 
+  /**
+   * Template for the apply editor (T-501): the object without server-owned
+   * fields, annotations not shortened. Only applyable kinds (no Secret). A
+   * read, audited like `yaml`; the write itself goes through actions/apply.
+   */
+  @Get(':id/resources/:kind/:name/apply-yaml')
+  async applyYaml(
+    @Param('id') id: string, @Param('kind') kind: string, @Param('name') name: string,
+    @Query() q: ResourceParamsDto, @Req() req: AuthRequest,
+  ) {
+    const started = Date.now();
+    const yaml = await this.guarded(() => this.resources.getApplyYaml(id, kind, name, q.namespace));
+    await this.audit.record({
+      clusterId: id, action: 'get', sourceContext: this.sourceOf(req), userId: this.userIdOf(req),
+      resource: kind, namespace: q.namespace, name, durationMs: Date.now() - started,
+    });
+    return { yaml };
+  }
+
   @Get(':id/describe/:kind/:name')
   async describe(
     @Param('id') id: string, @Param('kind') kind: string, @Param('name') name: string,

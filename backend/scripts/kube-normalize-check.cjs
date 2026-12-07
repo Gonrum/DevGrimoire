@@ -94,6 +94,34 @@ check('Deployment-Projektion liefert ready aus den Replicas', () => {
   assert.equal(row.ready, '2/3');
 });
 
+check('toApplyYaml: Serverfelder raus, Annotationen ungekürzt, apiVersion/kind gesichert (T-501)', () => {
+  const { toApplyYaml } = loadCompiled('kube/kube-normalize.js');
+  const long = 'x'.repeat(600);
+  const yaml = toApplyYaml({
+    metadata: {
+      name: 'web', namespace: 'dg-test', uid: 'u-1', resourceVersion: '42', generation: 3,
+      creationTimestamp: new Date('2026-12-01T00:00:00Z'), selfLink: '/x',
+      managedFields: [{ manager: 'kubectl' }],
+      annotations: { 'kubectl.kubernetes.io/last-applied-configuration': '{"secret":1}', 'team/long': long },
+      labels: { app: 'web' },
+    },
+    spec: { replicas: 2 },
+    status: { replicas: 3 },
+  }, 'Deployment', 'apps/v1');
+  for (const gone of ['uid:', 'resourceVersion', 'generation', 'creationTimestamp', 'selfLink', 'managedFields', 'status:', 'last-applied']) {
+    assert.ok(!yaml.includes(gone), `${gone} steht noch in der Vorlage`);
+  }
+  assert.ok(yaml.includes(long), 'lange Annotation wurde gekürzt');
+  assert.ok(!yaml.includes('gekürzt'));
+  assert.match(yaml, /apiVersion: apps\/v1/);
+  assert.match(yaml, /kind: Deployment/);
+  assert.match(yaml, /replicas: 2/);
+  assert.match(yaml, /app: web/);
+  // Nur die last-applied-Annotation: dann verschwindet der ganze Block.
+  const bare = toApplyYaml({ apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'c', annotations: { 'kubectl.kubernetes.io/last-applied-configuration': '{}' } } }, 'ConfigMap', 'v1');
+  assert.ok(!bare.includes('annotations'), bare);
+});
+
 check('Deployment im Rollout: ready bezieht sich auf spec.replicas wie bei kubectl (T-495)', () => {
   // Nach dem Skalieren 4 -> 2 während eines hängenden Rollouts: status.replicas
   // zählt alte und neue ReplicaSets (3), gewünscht sind 2.

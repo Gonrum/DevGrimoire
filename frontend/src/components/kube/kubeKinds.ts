@@ -72,3 +72,10 @@ export function statusClasses(status?: string): string {
   if (status === undefined) return 'text-gray-300';
   return STATUS_CLASSES[status] ?? 'text-gray-300';
 }
+
+/**
+ * Mirror of APPLYABLE_KINDS in backend/src/kube/kube-writes.service.ts. The
+ * server decides; the UI only hides the editor where apply cannot work.
+ * Secret is deliberately absent: secrets are never written from DevGrimoire.
+ */
+export const APPLYABLE_KINDS = ['ConfigMap', 'Deployment', 'StatefulSet', 'DaemonSet', 'CronJob', 'Service', 'Ingress'];

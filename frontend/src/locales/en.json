@@ -3222,7 +3222,8 @@
         "overview": "Overview",
         "yaml": "YAML",
         "events": "Events",
-        "logs": "Logs"
+        "logs": "Logs",
+        "apply": "Apply"
       },
       "loadFailed": "Failed to load",
       "noConditions": "No conditions reported.",
@@ -3249,6 +3250,16 @@
       "error": "Error",
       "ok": "ok",
       "more": "Load more"
+    },
+    "apply": {
+      "hint": "Server-side apply as \"devgrimoire\", without force: if another field manager owns a field, the apply fails with a conflict. Prefilled with the current object minus server fields (status, managedFields, resourceVersion, uid, creationTimestamp).",
+      "editorLabel": "YAML for {{target}}",
+      "apply": "Apply",
+      "confirm": "Apply YAML to {{target}}?",
+      "ok": "{{target}}: {{count}} object(s) applied.",
+      "reload": "Reload from cluster",
+      "unsaved": "Changed, not applied yet",
+      "tooLarge": "The YAML is larger than 256 KiB."
     }
   },
   "harness": {

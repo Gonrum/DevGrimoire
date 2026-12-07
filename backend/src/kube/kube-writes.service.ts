@@ -41,7 +41,7 @@ export const APPLYABLE_KINDS: readonly KubeKind[] = [
 /** Feldbesitzer für Server-Side Apply — so steht DevGrimoire in managedFields. */
 export const KUBE_APPLY_FIELD_MANAGER = 'devgrimoire';
 
-function isApplyableKind(value: unknown): value is KubeKind {
+export function isApplyableKind(value: unknown): value is KubeKind {
   return typeof value === 'string' && APPLYABLE_KINDS.some((k) => k === value);
 }
 

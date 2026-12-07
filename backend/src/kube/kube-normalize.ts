@@ -382,3 +382,39 @@ export function toYamlSafe(obj: unknown): string {
       : stripped;
   return dumpYaml(safe ?? {});
 }
+
+/** Server-owned fields that must not go back into a Server-Side Apply. */
+const APPLY_DROPPED_METADATA = [
+  'managedFields', 'resourceVersion', 'uid', 'creationTimestamp', 'generation', 'selfLink',
+] as const;
+
+/**
+ * Template for the apply editor (T-501): the live object without what the
+ * server owns — `status`, `managedFields`, `resourceVersion`, `uid`,
+ * `creationTimestamp`, `generation`, `selfLink` and the last-applied
+ * annotation. Unlike `toYamlSafe` it does NOT shorten long annotations: the
+ * text is meant to be applied back, and a shortened value would overwrite the
+ * real one. Callers only pass applyable kinds, never a Secret.
+ */
+export function toApplyYaml(obj: unknown, kind: string, apiVersion: string): string {
+  if (!isRecord(obj)) return dumpYaml({ apiVersion, kind });
+  // A single GET normally carries both; set them if not, the apply needs them.
+  const next: Record<string, unknown> = {
+    ...obj,
+    apiVersion: typeof obj.apiVersion === 'string' && obj.apiVersion ? obj.apiVersion : apiVersion,
+    kind: typeof obj.kind === 'string' && obj.kind ? obj.kind : kind,
+  };
+  delete next.status;
+  if (isRecord(obj.metadata)) {
+    const meta: Record<string, unknown> = { ...obj.metadata };
+    for (const key of APPLY_DROPPED_METADATA) delete meta[key];
+    if (isRecord(meta.annotations)) {
+      const annotations: Record<string, unknown> = { ...meta.annotations };
+      delete annotations[LAST_APPLIED];
+      if (Object.keys(annotations).length === 0) delete meta.annotations;
+      else meta.annotations = annotations;
+    }
+    next.metadata = meta;
+  }
+  return dumpYaml(next);
+}

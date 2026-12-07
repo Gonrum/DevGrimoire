@@ -2809,6 +2809,13 @@ export const api = {
   deleteKubeResource: (clusterId: string, body: { kind: string; name: string; namespace: string }) =>
     request<{ verb: string }>(`/kube-clusters/${clusterId}/actions/delete`,
       { method: 'POST', body: JSON.stringify(body) }),
+  getKubeApplyYaml: (clusterId: string, kind: string, name: string, namespace: string) =>
+    request<{ yaml: string }>(
+      `/kube-clusters/${clusterId}/resources/${encodeURIComponent(kind)}/${encodeURIComponent(name)}/apply-yaml?namespace=${encodeURIComponent(namespace)}`,
+    ),
+  applyKubeYaml: (clusterId: string, body: { yaml: string; namespace: string }) =>
+    request<Array<{ verb: string; resource: string; name: string; namespace?: string; detail?: string }>>(
+      `/kube-clusters/${clusterId}/actions/apply`, { method: 'POST', body: JSON.stringify(body) }),
   cordonKubeNode: (clusterId: string, body: { node: string; unschedulable: boolean }) =>
     request<{ verb: string; detail?: string }>(`/kube-clusters/${clusterId}/actions/cordon`,
       { method: 'POST', body: JSON.stringify(body) }),

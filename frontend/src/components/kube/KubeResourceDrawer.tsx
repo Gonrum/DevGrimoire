@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next';
 import { api, KubeCluster, KubeDescribeResult, KubeListRow } from '../../api/client';
 import { errorMessage, isRecord } from '../../lib/narrow';
 import { KubeWriteActions } from './KubeWriteActions';
+import { KubeApplyEditor } from './KubeApplyEditor';
+import { APPLYABLE_KINDS } from './kubeKinds';
 import { useKubeLogStream } from './hooks/useKubeLogStream';
 
 interface Props {
@@ -17,7 +19,7 @@ interface Props {
   onChanged?: () => void;
 }
 
-type Tab = 'overview' | 'yaml' | 'events' | 'logs';
+type Tab = 'overview' | 'yaml' | 'events' | 'logs' | 'apply';
 
 /** Feste Klassen-Map — zusammengesetzte Tailwind-Klassen überleben den Purge nicht. */
 const CONDITION_CLASSES: Record<'ok' | 'bad' | 'unknown', string> = {
@@ -143,6 +145,9 @@ export function KubeResourceDrawer({ cluster, kind, row, onClose, onDeleted, onC
   const tabs: Tab[] = kind === 'Pod' && row.namespace
     ? ['overview', 'yaml', 'events', 'logs']
     : ['overview', 'yaml', 'events'];
+  // The apply editor exists only on writable clusters and for kinds the apply
+  // action accepts (never Secret) — absent, not disabled, on a read-only one.
+  if (!cluster.readOnly && row.namespace && APPLYABLE_KINDS.includes(kind)) tabs.push('apply');
 
   return (
     <div className="mt-4 rounded-sm border border-slate-700 bg-slate-900/60">
@@ -208,6 +213,13 @@ export function KubeResourceDrawer({ cluster, kind, row, onClose, onDeleted, onC
           yaml === null
             ? <p className="text-sm text-slate-400">{t('kube.view.loading')}</p>
             : <pre className="max-h-96 overflow-auto rounded-sm bg-slate-950 p-2 text-xs">{yaml}</pre>
+        )}
+
+        {tab === 'apply' && (
+          <KubeApplyEditor
+            cluster={cluster} kind={kind} row={row}
+            onApplied={() => { void loadDescribe(); setYaml(null); onChanged?.(); }}
+          />
         )}
 
         {tab === 'events' && (
