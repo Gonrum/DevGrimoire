@@ -12,6 +12,9 @@ interface Props {
   onClose: () => void;
   /** Nach erfolgreichem Löschen der Ressource; ohne Angabe schliesst der Drawer per onClose. */
   onDeleted?: () => void;
+  /** After a successful write action (scale, restart, cordon): lets the list
+   *  reload, so e.g. a new replica count shows there and not only in the drawer. */
+  onChanged?: () => void;
 }
 
 type Tab = 'overview' | 'yaml' | 'events' | 'logs';
@@ -41,7 +44,7 @@ function containersOf(object: unknown): string[] {
   return names;
 }
 
-export function KubeResourceDrawer({ cluster, kind, row, onClose, onDeleted }: Props) {
+export function KubeResourceDrawer({ cluster, kind, row, onClose, onDeleted, onChanged }: Props) {
   const { t } = useTranslation();
   const [tab, setTab] = useState<Tab>('overview');
   const [described, setDescribed] = useState<KubeDescribeResult | null>(null);
@@ -195,7 +198,7 @@ export function KubeResourceDrawer({ cluster, kind, row, onClose, onDeleted }: P
           <div className="mt-3">
             <KubeWriteActions
               cluster={cluster} kind={kind} row={row} object={described?.object}
-              onDone={() => { void loadDescribe(); }}
+              onDone={() => { void loadDescribe(); onChanged?.(); }}
               onDeleted={onDeleted ?? onClose}
             />
           </div>

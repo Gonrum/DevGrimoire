@@ -203,7 +203,11 @@ export function projectRow(kind: string, obj: unknown): KubeListRow {
     }
     case 'Deployment':
     case 'StatefulSet': {
-      const total = readNumber(obj, 'status', 'replicas') ?? 0;
+      // Same as kubectl's READY column: ready / desired (spec.replicas).
+      // status.replicas counts every pod of every ReplicaSet, so during a
+      // rollout (or a stuck one) it shows surge pods and a scale action would
+      // not show in the list until the rollout settles.
+      const total = readNumber(obj, 'spec', 'replicas') ?? readNumber(obj, 'status', 'replicas') ?? 0;
       const ready = readNumber(obj, 'status', 'readyReplicas') ?? 0;
       return { ...base, ready: `${ready}/${total}` };
     }

@@ -3233,6 +3233,22 @@
       "streamLost": "Lost connection to the log stream.",
       "streamError": "Stream interrupted: {{message}}",
       "streamEnded": "Stream ended."
+    },
+    "audit": {
+      "title": "Audit",
+      "group": "Log",
+      "hint": "Every access to this cluster, newest first — including rejected and failed actions.",
+      "empty": "No entries yet.",
+      "total": "{{shown}} of {{total}} entries",
+      "at": "Time",
+      "source": "Source",
+      "action": "Action",
+      "resource": "Resource",
+      "namespace": "Namespace",
+      "duration": "Duration",
+      "error": "Error",
+      "ok": "ok",
+      "more": "Load more"
     }
   },
   "harness": {

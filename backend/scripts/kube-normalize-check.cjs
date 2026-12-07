@@ -94,6 +94,23 @@ check('Deployment-Projektion liefert ready aus den Replicas', () => {
   assert.equal(row.ready, '2/3');
 });
 
+check('Deployment im Rollout: ready bezieht sich auf spec.replicas wie bei kubectl (T-495)', () => {
+  // Nach dem Skalieren 4 -> 2 während eines hängenden Rollouts: status.replicas
+  // zählt alte und neue ReplicaSets (3), gewünscht sind 2.
+  const row = projectRow('Deployment', {
+    kind: 'Deployment',
+    metadata: { name: 'web', namespace: 'dg-test' },
+    spec: { replicas: 2 },
+    status: { replicas: 3, updatedReplicas: 2 },
+  });
+  assert.equal(row.ready, '0/2');
+  const sts = projectRow('StatefulSet', {
+    kind: 'StatefulSet', metadata: { name: 'db', namespace: 'dg-test' },
+    spec: { replicas: 2 }, status: { replicas: 1, readyReplicas: 1 },
+  });
+  assert.equal(sts.ready, '1/2');
+});
+
 check('Deployment ohne readyReplicas ergibt 0/N statt undefined', () => {
   const row = projectRow('Deployment', {
     kind: 'Deployment',

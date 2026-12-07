@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { api, KubeCluster, KubeListRow } from '../../api/client';
 import Button from '../ui/Button';
 import EmptyState from '../ui/EmptyState';
+import { KubeAuditPanel } from './KubeAuditPanel';
 import { KubeResourceDrawer } from './KubeResourceDrawer';
 import { columnsFor, KUBE_KIND_GROUPS, statusClasses } from './kubeKinds';
 import { useKubeResources } from './hooks/useKubeResources';
@@ -47,6 +48,8 @@ export function KubeClusterView({ cluster, onBack }: Props) {
   const [namespace, setNamespace] = useState<string | null>(cluster.defaultNamespace ?? null);
   const [kind, setKind] = useState('Pod');
   const [selected, setSelected] = useState<KubeListRow | null>(null);
+  // Right column shows either the resource table or the cluster's audit log.
+  const [showAudit, setShowAudit] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -63,8 +66,9 @@ export function KubeClusterView({ cluster, onBack }: Props) {
   // CSS), und das räumt den Poll-Intervall über den Effekt-Cleanup im Hook
   // zuverlässig ab. Der Hintergrund-Tab-Fall steckt im Hook selbst
   // (`document.visibilityState`).
+  // While the audit log is shown, the resource list does not poll.
   const { rows, loading, error, reload } = useKubeResources(
-    cluster._id, kind, namespace, true,
+    cluster._id, kind, namespace, !showAudit,
   );
 
   const columns = columnsFor(kind);
@@ -98,11 +102,11 @@ export function KubeClusterView({ cluster, onBack }: Props) {
                   <button
                     type="button"
                     className={
-                      k === kind
+                      k === kind && !showAudit
                         ? 'w-full rounded-sm bg-gray-700 px-2 py-1 text-left text-sm text-gray-100'
                         : 'w-full rounded-sm px-2 py-1 text-left text-sm text-gray-300 hover:bg-gray-800'
                     }
-                    onClick={() => { setKind(k); setSelected(null); }}
+                    onClick={() => { setKind(k); setSelected(null); setShowAudit(false); }}
                   >
                     {k}
                   </button>
@@ -111,81 +115,106 @@ export function KubeClusterView({ cluster, onBack }: Props) {
             </ul>
           </div>
         ))}
+        <div>
+          <p className="text-xs uppercase tracking-wide text-gray-500">{t('kube.audit.group')}</p>
+          <ul className="mt-1 space-y-0.5">
+            <li>
+              <button
+                type="button"
+                className={
+                  showAudit
+                    ? 'w-full rounded-sm bg-gray-700 px-2 py-1 text-left text-sm text-gray-100'
+                    : 'w-full rounded-sm px-2 py-1 text-left text-sm text-gray-300 hover:bg-gray-800'
+                }
+                onClick={() => { setShowAudit(true); setSelected(null); }}
+              >
+                {t('kube.audit.title')}
+              </button>
+            </li>
+          </ul>
+        </div>
       </aside>
 
-      {/* rechte Spalte: Tabelle */}
-      <section className="min-w-0 flex-1">
-        <div className="mb-2 flex items-center gap-3">
-          <h3 className="text-sm font-medium text-gray-200">{kind}</h3>
-          {loading && <span className="text-xs text-gray-500">{t('kube.view.loading')}</span>}
-          {selected !== null && (
-            <span className="text-xs text-gray-500">{t('kube.view.selected', { name: selected.name })}</span>
-          )}
-          <Button
-            type="button"
-            variant="secondary"
-            size="xs"
-            className="ml-auto"
-            onClick={() => { void reload(); }}
-          >
-            {t('kube.view.refresh')}
-          </Button>
-        </div>
-
-        {error !== null && (
-          <div className="mb-3 rounded-sm border border-red-700 bg-red-900/40 px-3 py-2 text-xs text-red-200">
-            {t('common.errorLoading', { error })}
+      {/* right column: audit log or resource table */}
+      {showAudit ? (
+        <section className="min-w-0 flex-1">
+          <KubeAuditPanel clusterId={cluster._id} />
+        </section>
+      ) : (
+        <section className="min-w-0 flex-1">
+          <div className="mb-2 flex items-center gap-3">
+            <h3 className="text-sm font-medium text-gray-200">{kind}</h3>
+            {loading && <span className="text-xs text-gray-500">{t('kube.view.loading')}</span>}
+            {selected !== null && (
+              <span className="text-xs text-gray-500">{t('kube.view.selected', { name: selected.name })}</span>
+            )}
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              className="ml-auto"
+              onClick={() => { void reload(); }}
+            >
+              {t('kube.view.refresh')}
+            </Button>
           </div>
-        )}
 
-        {error === null && !loading && rows.length === 0 && (
-          <EmptyState message={t('kube.view.empty', { kind })} />
-        )}
+          {error !== null && (
+            <div className="mb-3 rounded-sm border border-red-700 bg-red-900/40 px-3 py-2 text-xs text-red-200">
+              {t('common.errorLoading', { error })}
+            </div>
+          )}
 
-        {rows.length > 0 && (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="text-xs uppercase tracking-wide text-gray-500">
-                <tr>
-                  <th className="py-1 pr-3">{t('kube.col.name')}</th>
-                  {columns.map((col) => (
-                    <th key={col} className="py-1 pr-3">{t(`kube.col.${col}`)}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((row) => (
-                  <tr
-                    key={`${row.namespace ?? ''}/${row.name}`}
-                    className="cursor-pointer border-t border-gray-800 hover:bg-gray-800/60"
-                    onClick={() => setSelected(row)}
-                  >
-                    <td className="py-1 pr-3 font-medium text-gray-200">{row.name}</td>
+          {error === null && !loading && rows.length === 0 && (
+            <EmptyState message={t('kube.view.empty', { kind })} />
+          )}
+
+          {rows.length > 0 && (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="text-xs uppercase tracking-wide text-gray-500">
+                  <tr>
+                    <th className="py-1 pr-3">{t('kube.col.name')}</th>
                     {columns.map((col) => (
-                      <td
-                        key={col}
-                        className={`py-1 pr-3 ${col === 'status' ? statusClasses(row.status) : 'text-gray-300'}`}
-                      >
-                        {col === 'age' ? ageOf(row.createdAt) : cellOf(row, col)}
-                      </td>
+                      <th key={col} className="py-1 pr-3">{t(`kube.col.${col}`)}</th>
                     ))}
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+                </thead>
+                <tbody>
+                  {rows.map((row) => (
+                    <tr
+                      key={`${row.namespace ?? ''}/${row.name}`}
+                      className="cursor-pointer border-t border-gray-800 hover:bg-gray-800/60"
+                      onClick={() => setSelected(row)}
+                    >
+                      <td className="py-1 pr-3 font-medium text-gray-200">{row.name}</td>
+                      {columns.map((col) => (
+                        <td
+                          key={col}
+                          className={`py-1 pr-3 ${col === 'status' ? statusClasses(row.status) : 'text-gray-300'}`}
+                        >
+                          {col === 'age' ? ageOf(row.createdAt) : cellOf(row, col)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
 
-        {selected !== null && (
-          <KubeResourceDrawer
-            cluster={cluster}
-            kind={kind}
-            row={selected}
-            onClose={() => setSelected(null)}
-            onDeleted={() => { setSelected(null); void reload(); }}
-          />
-        )}
-      </section>
+          {selected !== null && (
+            <KubeResourceDrawer
+              cluster={cluster}
+              kind={kind}
+              row={selected}
+              onClose={() => setSelected(null)}
+              onDeleted={() => { setSelected(null); void reload(); }}
+              onChanged={() => { void reload(); }}
+            />
+          )}
+        </section>
+      )}
     </div>
   );
 }

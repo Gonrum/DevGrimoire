@@ -1418,6 +1418,19 @@ export interface KubeListRow {
   message?: string;
 }
 
+/** One row of `GET /kube-clusters/:id/audit` (never carries the kubeconfig). */
+export interface KubeAuditRow {
+  at: string;
+  action: string;
+  sourceContext: string;
+  verb?: string;
+  resource?: string;
+  namespace?: string;
+  name?: string;
+  durationMs?: number;
+  errorMsg?: string;
+}
+
 export interface KubeEventRow {
   type?: string;
   reason?: string;
@@ -2804,6 +2817,12 @@ export const api = {
     return request<KubeDescribeResult>(
       `/kube-clusters/${clusterId}/describe/${encodeURIComponent(kind)}/${encodeURIComponent(name)}${q}`,
     );
+  },
+  listKubeAudit: (clusterId: string, params: { limit?: number; offset?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (params.limit) q.set('limit', String(params.limit));
+    if (params.offset) q.set('offset', String(params.offset));
+    return request<{ total: number; items: KubeAuditRow[] }>(`/kube-clusters/${clusterId}/audit?${q.toString()}`);
   },
   listKubeEvents: (clusterId: string, params: { namespace?: string; involvedName?: string; limit?: number }) => {
     const q = new URLSearchParams();

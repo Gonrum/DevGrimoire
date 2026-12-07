@@ -3232,6 +3232,22 @@
       "streamLost": "Verbindung zum Log-Stream verloren.",
       "streamError": "Stream unterbrochen: {{message}}",
       "streamEnded": "Stream beendet."
+    },
+    "audit": {
+      "title": "Audit",
+      "group": "Protokoll",
+      "hint": "Jeder Zugriff auf diesen Cluster, neueste zuerst — auch abgelehnte und fehlgeschlagene Aktionen.",
+      "empty": "Noch keine Einträge.",
+      "total": "{{shown}} von {{total}} Einträgen",
+      "at": "Zeit",
+      "source": "Quelle",
+      "action": "Aktion",
+      "resource": "Ressource",
+      "namespace": "Namespace",
+      "duration": "Dauer",
+      "error": "Fehler",
+      "ok": "ok",
+      "more": "Weitere laden"
     }
   },
   "harness": {
