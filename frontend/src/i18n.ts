@@ -13,6 +13,7 @@ i18n
       en: { translation: en },
     },
     fallbackLng: 'en',
+    supportedLngs: ['de', 'en'],
     interpolation: {
       escapeValue: false,
     },
@@ -20,6 +21,12 @@ i18n
       order: ['localStorage', 'navigator'],
       lookupLocalStorage: 'devgrimoire_language',
       caches: ['localStorage'],
+      // The browser reports regional codes ("de-DE", "de-AT"). Without this,
+      // i18n.language stayed "de-DE": translations still resolved via the
+      // fallback chain, but every `i18n.language === 'de'` check in the app
+      // (date locales, plural forms, ...) was false. Also rewrites an already
+      // cached "de-DE" to "de".
+      convertDetectedLanguage: (lng: string) => lng.split('-')[0],
     },
   })
   .catch((err: unknown) => {
