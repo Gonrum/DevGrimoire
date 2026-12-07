@@ -42,6 +42,7 @@ import { FeaturePriority, FeatureStatus } from '../features/schemas/feature.sche
 import { PackageManager } from '../dependencies/schemas/dependency.schema';
 import { ReleasePlatform, ReleaseStatus, ReleaseType } from '../releases/schemas/release.schema';
 import { CustomerStatus } from '../customers/schemas/customer.schema';
+import { CustomerProjectLinkStatus } from '../customers/schemas/customer-project-link.schema';
 import { RecurringFrequency } from '../recurring-tasks/schemas/recurring-task.schema';
 import { WORKSPACE_STATUSES } from '../workspaces/schemas/workspace.schema';
 import type { QuestionDirection } from '../questions/schemas/question.schema';
@@ -243,6 +244,9 @@ export interface OpenAiTool {
   type: 'function';
   function: ToolDefinition;
 }
+
+const CUSTOMER_STATUS_VALUES: string[] = Object.values(CustomerStatus);
+const LINK_STATUS_VALUES: string[] = Object.values(CustomerProjectLinkStatus);
 
 const PROJECT_ID_PROP = {
   type: 'string',
@@ -1409,6 +1413,153 @@ export const TOOL_DEFINITIONS: Record<string, ToolDefinition> = {
       properties: { projectId: PROJECT_ID_PROP },
     },
   },
+
+  // ---------------------------------------------------------------------------
+  // Customer context (write, T-464). Group `customer_write`, not in the default
+  // allowlist; every call goes through the chat's write confirmation. The
+  // services check customer scope and the catalog permission themselves.
+  // Schemas mirror the MCP definitions in mcp-tools.ts.
+  // ---------------------------------------------------------------------------
+  customer_create: {
+    name: 'customer_create',
+    description: 'Legt einen Kunden an. Der Name muss eindeutig sein.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Eindeutiger Kundenname' },
+        description: { type: 'string', description: 'Beschreibung (Markdown)' },
+        status: { type: 'string', enum: CUSTOMER_STATUS_VALUES, description: 'Kundenstatus (Default active)' },
+        tags: { type: 'array', items: { type: 'string' } },
+        primaryContactName: { type: 'string' },
+        primaryContactEmail: { type: 'string' },
+        primaryContactPhone: { type: 'string' },
+        website: { type: 'string' },
+        notes: { type: 'string', description: 'Interne Notizen' },
+      },
+      required: ['name'],
+    },
+  },
+  customer_update: {
+    name: 'customer_update',
+    description: 'Ändert einen Kunden. Nur übergebene Felder werden geändert.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Customer MongoDB ID' },
+        name: { type: 'string' },
+        description: { type: 'string' },
+        status: { type: 'string', enum: CUSTOMER_STATUS_VALUES },
+        tags: { type: 'array', items: { type: 'string' } },
+        primaryContactName: { type: 'string' },
+        primaryContactEmail: { type: 'string' },
+        primaryContactPhone: { type: 'string' },
+        website: { type: 'string' },
+        notes: { type: 'string' },
+      },
+      required: ['id'],
+    },
+  },
+  customer_archive: {
+    name: 'customer_archive',
+    description:
+      'Archiviert einen Kunden (Status archived). Verknüpfte Projekte und Daten bleiben erhalten; rückgängig per customer_update mit anderem Status.',
+    parameters: {
+      type: 'object',
+      properties: { id: { type: 'string', description: 'Customer MongoDB ID' } },
+      required: ['id'],
+    },
+  },
+  customer_project_link: {
+    name: 'customer_project_link',
+    description:
+      'Verknüpft das Projekt dieses Chats mit einem Kunden (Deployment). Wirkt immer auf das Chat-Projekt.',
+    parameters: {
+      type: 'object',
+      properties: {
+        customerId: { type: 'string', description: 'Customer MongoDB ID' },
+        status: { type: 'string', enum: LINK_STATUS_VALUES, description: 'Deployment-Status (Default active)' },
+        role: { type: 'string', description: 'Rolle des Projekts für den Kunden' },
+        notes: { type: 'string' },
+        environmentIds: { type: 'array', items: { type: 'string' }, description: 'Environment-IDs dieses Deployments' },
+      },
+      required: ['customerId'],
+    },
+  },
+  customer_project_update: {
+    name: 'customer_project_update',
+    description:
+      'Ändert eine Kunden-Verknüpfung des Chat-Projekts (linkId aus project_customer_links).',
+    parameters: {
+      type: 'object',
+      properties: {
+        customerId: { type: 'string', description: 'Customer MongoDB ID' },
+        linkId: { type: 'string', description: 'CustomerProjectLink MongoDB ID' },
+        status: { type: 'string', enum: LINK_STATUS_VALUES },
+        role: { type: 'string' },
+        notes: { type: 'string' },
+        environmentIds: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['customerId', 'linkId'],
+    },
+  },
+  customer_project_unlink: {
+    name: 'customer_project_unlink',
+    description:
+      'Entfernt eine Kunden-Verknüpfung des Chat-Projekts. Projekt und Kunde bleiben erhalten.',
+    parameters: {
+      type: 'object',
+      properties: {
+        customerId: { type: 'string', description: 'Customer MongoDB ID' },
+        linkId: { type: 'string', description: 'CustomerProjectLink MongoDB ID' },
+      },
+      required: ['customerId', 'linkId'],
+    },
+  },
+  contact_create: {
+    name: 'contact_create',
+    description: 'Legt einen Kontakt (Person mit Rolle, E-Mail, Telefon) bei einem Kunden an.',
+    parameters: {
+      type: 'object',
+      properties: {
+        customerId: { type: 'string', description: 'Customer MongoDB ID' },
+        name: { type: 'string', description: 'Name des Kontakts' },
+        role: { type: 'string', description: 'Rolle/Titel beim Kunden' },
+        email: { type: 'string' },
+        phone: { type: 'string' },
+        notes: { type: 'string' },
+        isPrimary: { type: 'boolean', description: 'Hauptansprechpartner' },
+        sortOrder: { type: 'number' },
+      },
+      required: ['customerId', 'name'],
+    },
+  },
+  contact_update: {
+    name: 'contact_update',
+    description: 'Ändert einen Kontakt. Nur übergebene Felder werden geändert.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Contact MongoDB ID' },
+        name: { type: 'string' },
+        role: { type: 'string' },
+        email: { type: 'string' },
+        phone: { type: 'string' },
+        notes: { type: 'string' },
+        isPrimary: { type: 'boolean' },
+        sortOrder: { type: 'number' },
+      },
+      required: ['id'],
+    },
+  },
+  contact_delete: {
+    name: 'contact_delete',
+    description: 'Löscht einen Kontakt endgültig.',
+    parameters: {
+      type: 'object',
+      properties: { id: { type: 'string', description: 'Contact MongoDB ID' } },
+      required: ['id'],
+    },
+  },
 };
 
 export interface ToolContext {
@@ -1626,6 +1777,28 @@ export class ChatToolsService {
     if (ctxProjectId && !RequestContext.getUser()) return ctxProjectId;
     assertProjectInScope(argProjectId);
     return argProjectId;
+  }
+
+  /**
+   * Write tools stay inside the session project (see `resolveToolProjectId`).
+   * A customer link names its project only indirectly, so the link is looked
+   * up first: one of another project — or a chat without a project — is
+   * refused before the service mutates anything. Returns the refusal text, or
+   * null when the link belongs to the session project.
+   */
+  private async linkOutsideSessionProject(
+    customerId: string,
+    linkId: string,
+    projectId: string | undefined,
+  ): Promise<string | null> {
+    if (!projectId) return 'Changing a customer link needs a chat with a project';
+    const links = await this.customers.findProjectLinks(customerId);
+    const link = links.find((l) => l._id.toString() === linkId);
+    if (!link) return `Customer project link ${linkId} not found`;
+    if (link.projectId.toString() !== projectId) {
+      return 'This customer link belongs to another project than this chat';
+    }
+    return null;
   }
 
   /** Internal: the actual tool dispatch table. Assumes authorization + projectId checks already ran. */
@@ -2935,6 +3108,110 @@ export class ChatToolsService {
               isPrimary: c.isPrimary,
             },
           };
+        }
+
+        // ─── Customer context (write, T-464) ───────────────────────────
+        case 'customer_create': {
+          const c = await this.customers.create({
+            name: requireString(args, 'name'),
+            description: optionalString(args, 'description'),
+            status: optionalEnum(args, 'status', Object.values(CustomerStatus)),
+            tags: optionalStringArray(args, 'tags'),
+            primaryContactName: optionalString(args, 'primaryContactName'),
+            primaryContactEmail: optionalString(args, 'primaryContactEmail'),
+            primaryContactPhone: optionalString(args, 'primaryContactPhone'),
+            website: optionalString(args, 'website'),
+            notes: optionalString(args, 'notes'),
+          });
+          return { success: true, result: { id: c._id.toString(), name: c.name, status: c.status } };
+        }
+        case 'customer_update': {
+          const c = await this.customers.update(requireString(args, 'id'), {
+            name: optionalString(args, 'name'),
+            description: optionalString(args, 'description'),
+            status: optionalEnum(args, 'status', Object.values(CustomerStatus)),
+            tags: optionalStringArray(args, 'tags'),
+            primaryContactName: optionalString(args, 'primaryContactName'),
+            primaryContactEmail: optionalString(args, 'primaryContactEmail'),
+            primaryContactPhone: optionalString(args, 'primaryContactPhone'),
+            website: optionalString(args, 'website'),
+            notes: optionalString(args, 'notes'),
+          });
+          return { success: true, result: { id: c._id.toString(), name: c.name, status: c.status, updated: true } };
+        }
+        case 'customer_archive': {
+          const c = await this.customers.archive(requireString(args, 'id'));
+          return { success: true, result: { id: c._id.toString(), name: c.name, status: c.status } };
+        }
+        case 'customer_project_link': {
+          // Write tool: `projectId` is the session project (see execute()).
+          if (!projectId) return { success: false, error: 'customer_project_link needs a chat with a project' };
+          const link = await this.customers.createProjectLink(requireString(args, 'customerId'), {
+            projectId,
+            status: optionalEnum(args, 'status', Object.values(CustomerProjectLinkStatus)),
+            role: optionalString(args, 'role'),
+            notes: optionalString(args, 'notes'),
+            environmentIds: optionalStringArray(args, 'environmentIds'),
+          });
+          return {
+            success: true,
+            result: {
+              id: link._id.toString(),
+              customerId: link.customerId.toString(),
+              projectId: link.projectId.toString(),
+              status: link.status,
+            },
+          };
+        }
+        case 'customer_project_update': {
+          const customerId = requireString(args, 'customerId');
+          const linkId = requireString(args, 'linkId');
+          const denied = await this.linkOutsideSessionProject(customerId, linkId, projectId);
+          if (denied) return { success: false, error: denied };
+          const link = await this.customers.updateProjectLink(customerId, linkId, {
+            status: optionalEnum(args, 'status', Object.values(CustomerProjectLinkStatus)),
+            role: optionalString(args, 'role'),
+            notes: optionalString(args, 'notes'),
+            environmentIds: optionalStringArray(args, 'environmentIds'),
+          });
+          return { success: true, result: { id: link._id.toString(), status: link.status, role: link.role, updated: true } };
+        }
+        case 'customer_project_unlink': {
+          const customerId = requireString(args, 'customerId');
+          const linkId = requireString(args, 'linkId');
+          const denied = await this.linkOutsideSessionProject(customerId, linkId, projectId);
+          if (denied) return { success: false, error: denied };
+          await this.customers.deleteProjectLink(customerId, linkId);
+          return { success: true, result: { deleted: true, id: linkId } };
+        }
+        case 'contact_create': {
+          const c = await this.contacts.create(requireString(args, 'customerId'), {
+            name: requireString(args, 'name'),
+            role: optionalString(args, 'role'),
+            email: optionalString(args, 'email'),
+            phone: optionalString(args, 'phone'),
+            notes: optionalString(args, 'notes'),
+            isPrimary: optionalBoolean(args, 'isPrimary'),
+            sortOrder: optionalNumber(args, 'sortOrder'),
+          });
+          return { success: true, result: { id: c._id.toString(), customerId: c.customerId.toString(), name: c.name } };
+        }
+        case 'contact_update': {
+          const c = await this.contacts.update(requireString(args, 'id'), {
+            name: optionalString(args, 'name'),
+            role: optionalString(args, 'role'),
+            email: optionalString(args, 'email'),
+            phone: optionalString(args, 'phone'),
+            notes: optionalString(args, 'notes'),
+            isPrimary: optionalBoolean(args, 'isPrimary'),
+            sortOrder: optionalNumber(args, 'sortOrder'),
+          });
+          return { success: true, result: { id: c._id.toString(), name: c.name, updated: true } };
+        }
+        case 'contact_delete': {
+          const id = requireString(args, 'id');
+          await this.contacts.remove(id);
+          return { success: true, result: { deleted: true, id } };
         }
 
         // ─── Stacks ─────────────────────────────────────────────────────
