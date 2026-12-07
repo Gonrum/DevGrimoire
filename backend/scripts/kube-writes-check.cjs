@@ -31,7 +31,8 @@ const mongoose = require('mongoose');
 
 // 22 Einzelfälle (zwei davon im finalen Review durch SSA-Fälle ersetzt) + 5 Läufe der
 // readOnly-Schleife + 11 Fälle aus dem finalen Review (I1, I3, I4, I5, M3, M4, M5, T7)
-const EXPECTED_CHECKS = 38;
+// + 1 aus T-502 (Status-Body als JSON-String bei "Unknown API Status Code!")
+const EXPECTED_CHECKS = 39;
 const CHECK_TIMEOUT_MS = 3000;
 let failures = 0, total = 0;
 function check(label, fn) {
@@ -435,6 +436,21 @@ const base = { clusterId: 'c1', actor: ADMIN, userId: 'u1' };
     assert.equal(created[0].name.length, 253);
     assert.equal(created[0].namespace.length, 253);
     assert.equal(created[0].resource.length, 253);
+  });
+
+  await check('T-502: Status-Body als JSON-String (unbekannter Code) ergibt die Kubernetes-Meldung', async () => {
+    const { kubeApiExceptionMessage } = loadCompiled('kube/kube-errors.js');
+    // So wirft der generierte Client 409 bei SSA-Konflikt und 404 am scale-Subresource.
+    const conflict = new ApiException(409, 'Unknown API Status Code!',
+      JSON.stringify({ kind: 'Status', status: 'Failure', message: 'Apply failed with 1 conflict: conflict with "someone-else": .data.a', code: 409 }),
+      { 'audit-id': 'geheim-123' });
+    assert.equal(kubeApiExceptionMessage(conflict), 'Apply failed with 1 conflict: conflict with "someone-else": .data.a');
+    const notFound = new ApiException(404, 'Unknown API Status Code!',
+      '{"kind":"Status","message":"deployments.apps \\"nope\\" not found","code":404}', {});
+    assert.equal(kubeApiExceptionMessage(notFound), 'deployments.apps "nope" not found');
+    // Kein JSON: weiter der gekappte Debug-String ohne Body/Header.
+    const banner = kubeApiExceptionMessage(new ApiException(502, 'Unknown API Status Code!', 'proxy banner intern.example', { 'audit-id': 'geheim-123' }));
+    assert.ok(!banner.includes('intern.example') && !banner.includes('geheim-123'), banner);
   });
 
   console.log('');

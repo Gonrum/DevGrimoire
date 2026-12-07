@@ -15,12 +15,31 @@ export const KUBE_ERROR_MAX_CHARS = 500;
  * `Body:`, und alles auf KUBE_ERROR_MAX_CHARS.
  */
 export function kubeApiExceptionMessage(err: unknown): string {
-  if (isRecord(err) && isRecord(err.body) && typeof err.body.message === 'string') {
-    return err.body.message.slice(0, KUBE_ERROR_MAX_CHARS);
+  const status = isRecord(err) ? statusBody(err.body) : undefined;
+  if (status && typeof status.message === 'string') {
+    return status.message.slice(0, KUBE_ERROR_MAX_CHARS);
   }
   const raw = errorMessageWithCause(err);
   const cut = raw.search(/\n(Body|Headers):/);
   return (cut >= 0 ? raw.slice(0, cut) : raw).slice(0, KUBE_ERROR_MAX_CHARS);
+}
+
+/**
+ * The Kubernetes `Status` object of an ApiException body. For status codes the
+ * generated client does not declare for an operation (e.g. 409 on a
+ * server-side apply patch, 404 on the scale subresource) it throws
+ * "Unknown API Status Code!" with the raw response text as `body` — a JSON
+ * string, not an object. Both forms are accepted; anything else is ignored.
+ */
+function statusBody(body: unknown): Record<string, unknown> | undefined {
+  if (isRecord(body)) return body;
+  if (typeof body !== 'string' || !body.trimStart().startsWith('{')) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(body);
+    return isRecord(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
