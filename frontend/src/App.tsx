@@ -40,6 +40,15 @@ import Login from './pages/Login';
 import OAuthConsent from './pages/OAuthConsent';
 import OpenEntityPage from './pages/OpenEntityPage';
 import Profile from './pages/Profile';
+import ArkanumLayout from './components/arkanum/ArkanumLayout';
+import {
+  ARKANUM_LABEL_KEY, ARKANUM_ROOT, ARKANUM_SECTIONS, arkanumEntryPath, arkanumSectionFor,
+} from './lib/arkanum';
+import { ARKANUM_ICON } from './lib/arkanum-icons';
+import {
+  BookOpen, Library, Users, WandSparkles, MessageCircleQuestionMark, ScrollText, FileText, Settings as SettingsIcon,
+} from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import NotificationBell from './components/NotificationBell';
 import ConnectionStatus from './components/ConnectionStatus';
 import GlobalSearch from './components/GlobalSearch';
@@ -170,6 +179,19 @@ function AuthGate({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
+interface TopNavItem {
+  to: string;
+  label: string;
+  icon: LucideIcon;
+  end?: boolean;
+  /** Overrides the router's match, e.g. for an entry covering several routes. */
+  active?: boolean;
+  /** Desktop shows only the icon (label as tooltip/aria-label). */
+  iconOnly?: boolean;
+  /** Indented sub-entries in the mobile menu. */
+  children?: { to: string; label: string; icon: LucideIcon }[];
+}
+
 function AppShell() {
   const { t } = useTranslation();
   const { user, authEnabled } = useAuth();
@@ -182,6 +204,29 @@ function AppShell() {
   const location = useLocation();
   const mobileMenuOpen = menuOpenPath === location.pathname;
   const closeMobileMenu = () => setMenuOpenPath(null);
+  const inArkanum = arkanumSectionFor(location.pathname) !== null;
+
+  const navItems: TopNavItem[] = [
+    { to: '/', end: true, label: t('nav.dashboard'), icon: BookOpen },
+    { to: '/projects', end: true, label: t('nav.projects'), icon: Library },
+    { to: '/customers', end: true, label: t('nav.customers'), icon: Users },
+    {
+      // Points at the last section used; active on every Arkanum page.
+      to: arkanumEntryPath(),
+      label: t('nav.arkanum'),
+      icon: WandSparkles,
+      active: inArkanum,
+      children: ARKANUM_SECTIONS.map((section) => ({
+        to: ARKANUM_ROOT[section],
+        label: t(ARKANUM_LABEL_KEY[section]),
+        icon: ARKANUM_ICON[section],
+      })),
+    },
+    { to: '/questions', label: t('nav.questions'), icon: MessageCircleQuestionMark },
+    ...(isAdmin ? [{ to: '/logs', label: t('nav.logs'), icon: ScrollText }] : []),
+    { to: '/docs', label: t('nav.docs'), icon: FileText },
+    { to: '/settings', label: t('nav.settings'), icon: SettingsIcon, iconOnly: true },
+  ];
 
   // Check replication role
   useEffect(() => {
@@ -223,100 +268,22 @@ function AppShell() {
           </NavLink>
 
           {/* Desktop nav */}
-          <nav className="hidden md:flex gap-4 text-sm">
-            <NavLink
-              to="/"
-              end
-              className={({ isActive }) =>
-                isActive ? 'text-cyan-400' : 'text-gray-400 hover:text-gray-200'
-              }
-            >
-              {t('nav.dashboard')}
-            </NavLink>
-            <NavLink
-              to="/projects"
-              end
-              className={({ isActive }) =>
-                isActive ? 'text-cyan-400' : 'text-gray-400 hover:text-gray-200'
-              }
-            >
-              {t('nav.projects')}
-            </NavLink>
-            <NavLink
-              to="/customers"
-              end
-              className={({ isActive }) =>
-                isActive ? 'text-cyan-400' : 'text-gray-400 hover:text-gray-200'
-              }
-            >
-              {t('nav.customers')}
-            </NavLink>
-            <NavLink
-              to="/recurring-tasks"
-              className={({ isActive }) =>
-                isActive ? 'text-cyan-400' : 'text-gray-400 hover:text-gray-200'
-              }
-            >
-              {t('nav.recurringTasks')}
-            </NavLink>
-            <NavLink
-              to="/workflows"
-              className={({ isActive }) =>
-                isActive ? 'text-cyan-400' : 'text-gray-400 hover:text-gray-200'
-              }
-            >
-              {t('nav.workflows')}
-            </NavLink>
-            <NavLink
-              to="/research"
-              className={({ isActive }) =>
-                isActive ? 'text-cyan-400' : 'text-gray-400 hover:text-gray-200'
-              }
-            >
-              {t('nav.research')}
-            </NavLink>
-            <NavLink
-              to="/stacks"
-              className={({ isActive }) =>
-                isActive ? 'text-cyan-400' : 'text-gray-400 hover:text-gray-200'
-              }
-            >
-              {t('nav.stacks')}
-            </NavLink>
-            <NavLink
-              to="/questions"
-              className={({ isActive }) =>
-                isActive ? 'text-cyan-400' : 'text-gray-400 hover:text-gray-200'
-              }
-            >
-              {t('nav.questions')}
-            </NavLink>
-            {isAdmin && (
+          <nav className="hidden md:flex items-center gap-4 text-sm">
+            {navItems.map((item) => (
               <NavLink
-                to="/logs"
+                key={item.to}
+                to={item.to}
+                end={item.end}
+                title={item.iconOnly ? item.label : undefined}
+                aria-label={item.iconOnly ? item.label : undefined}
                 className={({ isActive }) =>
-                  isActive ? 'text-cyan-400' : 'text-gray-400 hover:text-gray-200'
+                  `flex items-center gap-1.5 ${(item.active ?? isActive) ? 'text-cyan-400' : 'text-gray-400 hover:text-gray-200'}`
                 }
               >
-                {t('nav.logs')}
+                <item.icon className={item.iconOnly ? 'w-5 h-5' : 'w-4 h-4'} aria-hidden="true" />
+                {!item.iconOnly && <span>{item.label}</span>}
               </NavLink>
-            )}
-            <NavLink
-              to="/docs"
-              className={({ isActive }) =>
-                isActive ? 'text-cyan-400' : 'text-gray-400 hover:text-gray-200'
-              }
-            >
-              {t('nav.docs')}
-            </NavLink>
-            <NavLink
-              to="/settings"
-              className={({ isActive }) =>
-                isActive ? 'text-cyan-400' : 'text-gray-400 hover:text-gray-200'
-              }
-            >
-              {t('nav.settings')}
-            </NavLink>
+            ))}
           </nav>
 
           <div className="ml-auto flex items-center gap-3">
@@ -330,110 +297,34 @@ function AppShell() {
         {/* Mobile nav drawer */}
         {mobileMenuOpen && (
           <nav className="md:hidden border-t border-gray-800 mt-3 pt-3 pb-1 flex flex-col gap-1">
-            <NavLink
-              to="/"
-              end
-              onClick={closeMobileMenu}
-              className={({ isActive }) =>
-                `px-3 py-2.5 rounded-lg text-sm transition-colors ${isActive ? 'text-cyan-400 bg-gray-800' : 'text-gray-400 hover:text-gray-200 hover:bg-gray-800/50'}`
-              }
-            >
-              {t('nav.dashboard')}
-            </NavLink>
-            <NavLink
-              to="/projects"
-              end
-              onClick={closeMobileMenu}
-              className={({ isActive }) =>
-                `px-3 py-2.5 rounded-lg text-sm transition-colors ${isActive ? 'text-cyan-400 bg-gray-800' : 'text-gray-400 hover:text-gray-200 hover:bg-gray-800/50'}`
-              }
-            >
-              {t('nav.projects')}
-            </NavLink>
-            <NavLink
-              to="/customers"
-              end
-              onClick={closeMobileMenu}
-              className={({ isActive }) =>
-                `px-3 py-2.5 rounded-lg text-sm transition-colors ${isActive ? 'text-cyan-400 bg-gray-800' : 'text-gray-400 hover:text-gray-200 hover:bg-gray-800/50'}`
-              }
-            >
-              {t('nav.customers')}
-            </NavLink>
-            <NavLink
-              to="/recurring-tasks"
-              onClick={closeMobileMenu}
-              className={({ isActive }) =>
-                `px-3 py-2.5 rounded-lg text-sm transition-colors ${isActive ? 'text-cyan-400 bg-gray-800' : 'text-gray-400 hover:text-gray-200 hover:bg-gray-800/50'}`
-              }
-            >
-              {t('nav.recurringTasks')}
-            </NavLink>
-            <NavLink
-              to="/workflows"
-              onClick={closeMobileMenu}
-              className={({ isActive }) =>
-                `px-3 py-2.5 rounded-lg text-sm transition-colors ${isActive ? 'text-cyan-400 bg-gray-800' : 'text-gray-400 hover:text-gray-200 hover:bg-gray-800/50'}`
-              }
-            >
-              {t('nav.workflows')}
-            </NavLink>
-            <NavLink
-              to="/research"
-              onClick={closeMobileMenu}
-              className={({ isActive }) =>
-                `px-3 py-2.5 rounded-lg text-sm transition-colors ${isActive ? 'text-cyan-400 bg-gray-800' : 'text-gray-400 hover:text-gray-200 hover:bg-gray-800/50'}`
-              }
-            >
-              {t('nav.research')}
-            </NavLink>
-            <NavLink
-              to="/stacks"
-              onClick={closeMobileMenu}
-              className={({ isActive }) =>
-                `px-3 py-2.5 rounded-lg text-sm transition-colors ${isActive ? 'text-cyan-400 bg-gray-800' : 'text-gray-400 hover:text-gray-200 hover:bg-gray-800/50'}`
-              }
-            >
-              {t('nav.stacks')}
-            </NavLink>
-            <NavLink
-              to="/questions"
-              onClick={closeMobileMenu}
-              className={({ isActive }) =>
-                `px-3 py-2.5 rounded-lg text-sm transition-colors ${isActive ? 'text-cyan-400 bg-gray-800' : 'text-gray-400 hover:text-gray-200 hover:bg-gray-800/50'}`
-              }
-            >
-              {t('nav.questions')}
-            </NavLink>
-            {isAdmin && (
-              <NavLink
-                to="/logs"
-                onClick={closeMobileMenu}
-                className={({ isActive }) =>
-                  `px-3 py-2.5 rounded-lg text-sm transition-colors ${isActive ? 'text-cyan-400 bg-gray-800' : 'text-gray-400 hover:text-gray-200 hover:bg-gray-800/50'}`
-                }
-              >
-                {t('nav.logs')}
-              </NavLink>
-            )}
-            <NavLink
-              to="/docs"
-              onClick={closeMobileMenu}
-              className={({ isActive }) =>
-                `px-3 py-2.5 rounded-lg text-sm transition-colors ${isActive ? 'text-cyan-400 bg-gray-800' : 'text-gray-400 hover:text-gray-200 hover:bg-gray-800/50'}`
-              }
-            >
-              {t('nav.docs')}
-            </NavLink>
-            <NavLink
-              to="/settings"
-              onClick={closeMobileMenu}
-              className={({ isActive }) =>
-                `px-3 py-2.5 rounded-lg text-sm transition-colors ${isActive ? 'text-cyan-400 bg-gray-800' : 'text-gray-400 hover:text-gray-200 hover:bg-gray-800/50'}`
-              }
-            >
-              {t('nav.settings')}
-            </NavLink>
+            {navItems.map((item) => (
+              <div key={item.to} className="flex flex-col gap-1">
+                <NavLink
+                  to={item.to}
+                  end={item.end}
+                  onClick={closeMobileMenu}
+                  className={({ isActive }) =>
+                    `px-3 py-2.5 rounded-lg text-sm transition-colors flex items-center gap-2 ${(item.active ?? isActive) ? 'text-cyan-400 bg-gray-800' : 'text-gray-400 hover:text-gray-200 hover:bg-gray-800/50'}`
+                  }
+                >
+                  <item.icon className="w-4 h-4" aria-hidden="true" />
+                  {item.label}
+                </NavLink>
+                {item.children?.map((child) => (
+                  <NavLink
+                    key={child.to}
+                    to={child.to}
+                    onClick={closeMobileMenu}
+                    className={({ isActive }) =>
+                      `ml-6 px-3 py-2 rounded-lg text-sm transition-colors flex items-center gap-2 ${isActive ? 'text-cyan-400 bg-gray-800' : 'text-gray-500 hover:text-gray-200 hover:bg-gray-800/50'}`
+                    }
+                  >
+                    <child.icon className="w-4 h-4" aria-hidden="true" />
+                    {child.label}
+                  </NavLink>
+                ))}
+              </div>
+            ))}
           </nav>
         )}
       </header>
@@ -443,12 +334,19 @@ function AppShell() {
           <Route path="/projects" element={<ProjectsOverview />} />
           <Route path="/projects/new" element={<ProjectCreatePage />} />
           <Route path="/projects/tags" element={<TagManagement />} />
-          <Route path="/research" element={<ResearchPage />} />
-          <Route path="/research/topics" element={<ResearchOverview />} />
-          <Route path="/research/topics/:id" element={<ResearchTopicPage />} />
-          <Route path="/research/:id" element={<ResearchDetailPage />} />
-          <Route path="/stacks" element={<StacksOverview />} />
-          <Route path="/stacks/:id" element={<StackDetailPage />} />
+          <Route element={<ArkanumLayout />}>
+            <Route path="/research" element={<ResearchPage />} />
+            <Route path="/research/topics" element={<ResearchOverview />} />
+            <Route path="/research/topics/:id" element={<ResearchTopicPage />} />
+            <Route path="/research/:id" element={<ResearchDetailPage />} />
+            <Route path="/stacks" element={<StacksOverview />} />
+            <Route path="/stacks/:id" element={<StackDetailPage />} />
+            <Route path="/recurring-tasks" element={<RecurringTasksPage />} />
+            <Route path="/recurring-tasks/new" element={<RecurringTaskCreatePage />} />
+            <Route path="/recurring-tasks/:recurringTaskId" element={<RecurringTaskDetailPage />} />
+            <Route path="/workflows" element={<WorkflowsListPage />} />
+            <Route path="/workflows/:id" element={<WorkflowEditorPage />} />
+          </Route>
           <Route path="/questions" element={<QuestionsOverview />} />
           <Route path="/logs" element={<GlobalLogsView />} />
           <Route path="/projects/:id" element={<ProjectDetail />} />
@@ -474,11 +372,6 @@ function AppShell() {
           <Route path="/projects/:id/secrets/new" element={<SecretCreatePage />} />
           <Route path="/projects/:id/recurring-tasks/new" element={<RecurringTaskCreatePage />} />
           <Route path="/projects/:id/recurring-tasks/:recurringTaskId" element={<RecurringTaskDetailPage />} />
-          <Route path="/recurring-tasks" element={<RecurringTasksPage />} />
-          <Route path="/recurring-tasks/new" element={<RecurringTaskCreatePage />} />
-          <Route path="/recurring-tasks/:recurringTaskId" element={<RecurringTaskDetailPage />} />
-          <Route path="/workflows" element={<WorkflowsListPage />} />
-          <Route path="/workflows/:id" element={<WorkflowEditorPage />} />
           <Route path="/projects/:id/settings" element={<ProjectSettings />} />
           <Route path="/open/:entity/:id" element={<OpenEntityPage />} />
           <Route path="/oauth/consent" element={<OAuthConsent />} />

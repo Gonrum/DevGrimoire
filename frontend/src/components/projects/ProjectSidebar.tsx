@@ -60,26 +60,37 @@ interface Props<K extends string> {
   /** localStorage prefix, so project and customer pages keep separate state. */
   storageKey: string;
   variant?: 'desktop' | 'drawer';
+  /** Show the tab search box (default true; pointless for a handful of items). */
+  searchable?: boolean;
+  /**
+   * Start state for the desktop collapse toggle, overriding the stored one.
+   * While set, toggling is not persisted (a page-specific start, e.g. a canvas).
+   */
+  initialCollapsed?: boolean;
 }
 
 /** Detail-page sidebar shared by project and customer pages. */
 export default function ProjectSidebar<K extends string>({
   groups, activeTab, onSelect, icons, moreKeys, storageKey, variant = 'desktop',
+  searchable = true, initialCollapsed,
 }: Props<K>) {
   const LS_COLLAPSED = `${storageKey}.collapsed`;
   const LS_GROUPS = `${storageKey}.groups`;
   const LS_MORE = `${storageKey}.more`;
   const { t } = useTranslation();
   // Drawer (mobile) ist immer voll ausgeklappt; Minimieren nur auf dem Desktop.
-  const [collapsed, setCollapsed] = useState(() => variant === 'desktop' && readBool(LS_COLLAPSED));
+  const [collapsed, setCollapsed] = useState(
+    () => variant === 'desktop' && (initialCollapsed ?? readBool(LS_COLLAPSED)),
+  );
+  const persistCollapsed = initialCollapsed === undefined;
   const [groupState, setGroupState] = useState<Record<string, boolean>>(() => readGroups(LS_GROUPS));
   const [search, setSearch] = useState('');
   const [moreStored, setMoreStored] = useState(() => readBool(LS_MORE));
 
   useEffect(() => {
-    if (variant !== 'desktop') return;
+    if (variant !== 'desktop' || !persistCollapsed) return;
     try { localStorage.setItem(LS_COLLAPSED, collapsed ? '1' : '0'); } catch { /* ignore */ }
-  }, [collapsed, variant, LS_COLLAPSED]);
+  }, [collapsed, variant, LS_COLLAPSED, persistCollapsed]);
 
   useEffect(() => {
     try { localStorage.setItem(LS_GROUPS, JSON.stringify(groupState)); } catch { /* ignore */ }
@@ -89,7 +100,7 @@ export default function ProjectSidebar<K extends string>({
     try { localStorage.setItem(LS_MORE, moreStored ? '1' : '0'); } catch { /* ignore */ }
   }, [moreStored, LS_MORE]);
 
-  const q = search.trim().toLowerCase();
+  const q = searchable ? search.trim().toLowerCase() : '';
   const searching = q.length > 0 && !collapsed;
 
   const toggleGroup = (label: string) =>
@@ -148,8 +159,8 @@ export default function ProjectSidebar<K extends string>({
   return (
     <nav className={`${collapsed ? 'w-14' : 'w-56'} shrink-0 transition-[width] duration-150`}>
       {variant === 'desktop' && (
-        <div className={`flex ${collapsed ? 'justify-center' : 'justify-between'} items-center mb-3 px-1`}>
-          {!collapsed && (
+        <div className={`flex ${collapsed ? 'justify-center' : searchable ? 'justify-between' : 'justify-end'} items-center mb-3 px-1`}>
+          {!collapsed && searchable && (
             <div className="relative flex-1 mr-2">
               <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-600" />
               <input
