@@ -251,3 +251,23 @@ export function redactHiddenTurns<M extends ChatMessage>(messages: M[]): Array<M
   }
   return out;
 }
+
+/** Title shown for a dock session whose first question the actor may not see. */
+export const DOCK_HIDDEN_TITLE = 'Gespräch';
+
+/**
+ * The title of a session as the current actor may see it. A dock session is
+ * auto-titled from its first question: when that question's place is hidden,
+ * so is the title.
+ */
+export function visibleSessionTitle(session: {
+  title: string;
+  projectId?: unknown;
+  customerId?: unknown;
+  ideAgent?: boolean;
+  messages?: readonly Pick<ChatMessage, 'role' | 'place'>[];
+}): string {
+  if (!isDockSession(session)) return session.title;
+  const first = session.messages?.find((m) => m.role === 'user');
+  return first && !placeVisible(first.place) ? DOCK_HIDDEN_TITLE : session.title;
+}

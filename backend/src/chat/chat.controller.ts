@@ -31,6 +31,7 @@ import {
   redactHiddenTurns,
   toMessagePlace,
   turnPlaceOf,
+  visibleSessionTitle,
   type PlaceLookup,
   type ResolvedPlace,
   type TurnPlace,
@@ -496,7 +497,7 @@ export class ChatController {
   }
 
   /**
-   * Titles a fresh session after its first question. Cosmetic: a failure is
+   * Titles a fresh dock session after its first question. Cosmetic: a failure is
    * logged and never fails the turn.
    */
   private async autoTitleQuietly(id: string, content: string): Promise<void> {
@@ -720,7 +721,8 @@ export class ChatController {
     // Turns asked at places the actor may not see (any more) are hidden.
     const messages = redactHiddenTurns(session.messages);
     if (messages === session.messages) return session;
-    return { ...session.toObject(), messages };
+    // A hidden first question also hides the title derived from it.
+    return { ...session.toObject(), title: visibleSessionTitle(session), messages };
   }
 
   @Put('sessions/:id')
@@ -938,7 +940,7 @@ export class ChatController {
       });
     }
     const result = await this.chatService.appendMessages(id, inputs, userId);
-    if (isFirstQuestion && session.ideAgent !== true) await this.autoTitleQuietly(id, dto.userContent);
+    if (isFirstQuestion && isDockSession(session)) await this.autoTitleQuietly(id, dto.userContent);
 
     // Browser-mode chat-activity log. Server mode logs in sendMessage.
     const toolRecords: ChatToolCallRecord[] | undefined = dto.toolCalls?.map((tc) => redactToolRecord({
@@ -1088,7 +1090,7 @@ export class ChatController {
       codeRefs: codeRefs.length > 0 ? codeRefs : undefined,
       ...(userPlace ? { place: userPlace } : {}),
     }, userId);
-    if (isFirstQuestion && session.ideAgent !== true) await this.autoTitleQuietly(id, dto.content);
+    if (isFirstQuestion && isDockSession(session)) await this.autoTitleQuietly(id, dto.content);
 
     const afterUser = await this.chatService.findById(id, userId);
     const historyWithoutCurrent = afterUser.messages.slice(0, -1);

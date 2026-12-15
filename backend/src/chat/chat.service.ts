@@ -15,10 +15,11 @@ import { User, UserDocument, UserRole } from '../auth/schemas/user.schema';
 import { PROJECT_CHANGED, ProjectChangeEvent } from '../events/project-event';
 import { errorMessage } from '../common/narrow';
 import type { CodeRef } from './code-refs';
-import { turnsOf, type ChatMessagePlace } from './chat-place';
+import { placeVisible, turnsOf, visibleSessionTitle, type ChatMessagePlace } from './chat-place';
+import { RequestContext } from '../common/request-context';
 import { assertSafeCascadeId } from '../common/cascade-guard';
 import { WorkspacesService } from '../workspaces/workspaces.service';
-import { assertOwnerInScope, assertOwnerParamsInScope } from '../common/scope-guard';
+import { actorCanSeeOwner, assertOwnerInScope, assertOwnerParamsInScope } from '../common/scope-guard';
 
 interface AppendMessageInput {
   role: ChatMessage['role'];
@@ -170,26 +171,38 @@ export class ChatService implements OnModuleInit {
     lastPlaceLabel?: string;
   }>> {
     if (!Types.ObjectId.isValid(userId)) throw new BadRequestException('Invalid user id');
-    let query = this.chatModel
+    const docs = await this.chatModel
       .find(
         { userId: new Types.ObjectId(userId), ideAgent: { $ne: true }, archived: { $ne: true } },
-        { title: 1, updatedAt: 1, projectId: 1, customerId: 1, 'messages.role': 1, 'messages.place.label': 1 },
+        {
+          title: 1, updatedAt: 1, projectId: 1, customerId: 1, ideAgent: 1,
+          'messages.role': 1, 'messages.place.projectId': 1, 'messages.place.customerId': 1, 'messages.place.label': 1,
+        },
       )
-      .sort({ updatedAt: -1 });
-    if (opts.limit && opts.limit > 0) query = query.limit(opts.limit);
-    const docs = await query.lean().exec();
-    return docs.map((d) => {
+      .sort({ updatedAt: -1 })
+      .lean()
+      .exec();
+    // The same user may call through a narrowed key/grant: legacy sessions of
+    // owners outside its scope are left out (as listSessions refuses them).
+    // Filtered here rather than in the query, so the limit counts what is shown.
+    const actor = RequestContext.getUser();
+    const visible = actor
+      ? docs.filter((d) => actorCanSeeOwner(actor, { projectId: d.projectId, customerId: d.customerId }))
+      : docs;
+    const page = opts.limit && opts.limit > 0 ? visible.slice(0, opts.limit) : visible;
+    return page.map((d) => {
       let lastPlaceLabel: string | undefined;
       for (let i = (d.messages?.length ?? 0) - 1; i >= 0; i--) {
         const m = d.messages[i];
         if (m.role === 'user') {
-          lastPlaceLabel = m.place?.label;
+          // The label names the place: only for places the actor may see.
+          lastPlaceLabel = placeVisible(m.place) ? m.place?.label : undefined;
           break;
         }
       }
       return {
         _id: d._id,
-        title: d.title,
+        title: visibleSessionTitle(d),
         updatedAt: d.updatedAt,
         projectId: d.projectId,
         customerId: d.customerId,

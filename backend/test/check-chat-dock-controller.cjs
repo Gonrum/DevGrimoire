@@ -367,11 +367,32 @@ async function main() {
     );
     const out = await asActor(() => env.c.getSession(String(env.session._id), fakeReq()));
     assert.deepEqual(out.messages.map((m) => m.content), ['qa', 'aa', PLACEHOLDER, 'ohne ort']);
+    assert.equal(out.title, env.session.title, 'first turn visible: title kept');
     const hidden = out.messages[2];
     assert.equal(hidden.role, 'user');
     assert.equal(hidden.place, undefined, 'no label of the hidden place');
     assert.equal(JSON.stringify(out).includes('Gamma'), false);
     assert.equal(JSON.stringify(out).includes('geheim'), false);
+  });
+
+  await check('GET sessions/:id: hidden first turn -> neutral title instead of the auto title', async () => {
+    const env = makeEnv();
+    env.session.title = 'Geheime Frage aus Gamma';
+    env.session.messages.push(
+      { role: 'user', content: 'geheim', place: { projectId: new mongoose.Types.ObjectId(C), label: 'Gamma' }, timestamp: new Date() },
+      { role: 'assistant', content: 'x', timestamp: new Date() },
+      { role: 'user', content: 'offen', place: { projectId: new mongoose.Types.ObjectId(A), label: 'Alpha' }, timestamp: new Date() },
+    );
+    const out = await asActor(() => env.c.getSession(String(env.session._id), fakeReq()));
+    assert.equal(out.title, 'Gespräch');
+    assert.equal(JSON.stringify(out).includes('Geheime'), false);
+  });
+
+  await check('autoTitle only for dock sessions, never legacy ones', async () => {
+    const env = makeEnv({ legacy: A });
+    await send(env, { content: 'Erste Frage' });
+    await asActor(() => env.c.persistMessage(String(env.session._id), { userContent: 'x' }, fakeReq()));
+    assert.deepEqual(env.titles, []);
   });
 
   await check('GET sessions/:id: legacy session returned unchanged', async () => {

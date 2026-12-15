@@ -70,9 +70,6 @@ import { ChatService } from './chat/chat.service';
 import { ChatLlmService } from './chat/chat-llm.service';
 import { ChatContextService } from './chat/chat-context.service';
 import { isDockSession } from './chat/chat-place';
-
-/** ChatDock sessions (no project/customer) stay UI-only for now (T-533). */
-const DOCK_SESSION_MCP_ERROR = 'Dock-Sitzungen sind nur in der Oberfläche nutzbar';
 import { WebSearchService } from './web-search/services/web-search.service';
 import { StacksService } from './stacks/stacks.service';
 import { ReadabilityService } from './web-search/services/readability.service';
@@ -176,6 +173,9 @@ import {
   requireString,
   toPlainDoc,
 } from './common/tool-args';
+
+/** ChatDock sessions (no project/customer) stay UI-only for now (T-533). */
+const DOCK_SESSION_MCP_ERROR = 'Dock-Sitzungen sind nur in der Oberfläche nutzbar';
 
 /*
  * Wertelisten für Felder, deren Typ ein String-Literal-Union ist statt eines

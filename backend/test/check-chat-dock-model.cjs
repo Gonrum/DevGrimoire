@@ -23,6 +23,7 @@ const mongoose = nm('mongoose');
 const { ChatService } = loadCompiled('chat/chat.service.js');
 const { isDockSession, turnsOf } = loadCompiled('chat/chat-place.js');
 const { ChatSessionSchema } = loadCompiled('chat/schemas/chat-session.schema.js');
+const { RequestContext } = loadCompiled('common/request-context.js');
 
 let failures = 0, total = 0;
 async function check(label, fn) {
@@ -116,6 +117,29 @@ const pb = { projectId: B, label: 'Beta' };
     assert.equal(list[2].lastPlaceLabel, 'Alpha');
     assert.equal(list[0].messages, undefined);
     assert.equal((await svc.listMine(U, { limit: 1 })).length, 1);
+  });
+
+  await check('listMine for a narrowed actor: no out-of-scope sessions, labels or titles', async () => {
+    const { svc, model } = mk();
+    const d = (over) => model.store.push({ _id: oid(), title: 't', userId: U, messages: [], archived: false, ...over });
+    d({ title: 'legacy-b', updatedAt: new Date(6000), projectId: B, messages: [msg('user', 'q', pb)] });
+    d({ title: 'dock-last-b', updatedAt: new Date(5000), messages: [msg('user', 'q1', pa), msg('assistant', 'r'), msg('user', 'q2', pb)] });
+    d({ title: 'Geheime erste Frage', updatedAt: new Date(4000), messages: [msg('user', 'q1', pb), msg('assistant', 'r'), msg('user', 'q2', pa)] });
+    d({ title: 'legacy-a', updatedAt: new Date(3000), projectId: A, messages: [msg('user', 'q', pa)] });
+    d({ title: 'legacy-cust', updatedAt: new Date(2000), customerId: oid(), messages: [] });
+    const actor = { userId: U, username: 'u', role: 'admin', projectScopeMode: 'allowlist', allowedProjectIds: [String(A)], customerScopeMode: 'none' };
+    const list = await RequestContext.run(actor, undefined, () => svc.listMine(U));
+    assert.deepEqual(list.map((s) => s.title), ['dock-last-b', 'Gespräch', 'legacy-a']);
+    assert.equal(list[0].lastPlaceLabel, undefined, 'label of a hidden place');
+    assert.equal(list[1].lastPlaceLabel, 'Alpha');
+    assert.equal(JSON.stringify(list).includes(String(B)), false);
+    // The limit counts visible sessions only.
+    const two = await RequestContext.run(actor, undefined, () => svc.listMine(U, { limit: 2 }));
+    assert.deepEqual(two.map((s) => s.title), ['dock-last-b', 'Gespräch']);
+    // Unrestricted actor sees everything (sanity).
+    const all = await RequestContext.run({ ...actor, projectScopeMode: 'all', customerScopeMode: 'all' }, undefined, () => svc.listMine(U));
+    assert.equal(all.length, 5);
+    assert.equal(all[2].title, 'Geheime erste Frage');
   });
 
   await check('autoTitle shortens to 60 chars + ellipsis, keeps custom titles', async () => {
