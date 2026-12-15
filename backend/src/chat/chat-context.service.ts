@@ -8,6 +8,7 @@ import { WorkspaceDocument } from '../workspaces/schemas/workspace.schema';
 import { AgentRolesService } from '../agent-roles/agent-roles.service';
 import { errorMessage } from '../common/narrow';
 import { historyToLlmMessages } from './chat-history-replay';
+import { placeLine, ResolvedPlace } from './chat-place';
 
 function shortenRepo(url?: string): string {
   if (!url) return '';
@@ -52,6 +53,15 @@ const PER_ATTACHMENT_CHAR_CAP = 20_000;
 /** Global budget across all attachments in one message. */
 const TOTAL_ATTACHMENT_CHAR_BUDGET = 80_000;
 
+/** Entity types the frontend route `/open/:entity/:id` can open. */
+export const LINKABLE_ENTITIES = ['todo', 'knowledge', 'manual', 'changelog', 'snippet', 'research'] as const;
+
+const LINK_RULE_BLOCK = `
+
+# Verweise auf Einträge
+Nenne Einträge, auf die du dich stützt, als Markdown-Link \`[Titel](/open/<entity>/<id>)\` mit \`<entity>\` aus ${LINKABLE_ENTITIES.join(', ')} und der 24-stelligen ID aus Kontext-Treffern oder Tool-Ergebnissen.
+Erfinde keine anderen internen Pfade und keine IDs; ohne bekannte ID nenne den Eintrag ohne Link.`;
+
 @Injectable()
 export class ChatContextService {
   private readonly logger = new Logger(ChatContextService.name);
@@ -80,14 +90,20 @@ export class ChatContextService {
       briefingMode?: boolean;
       /** Query for the RAG search when it must differ from the user message (e.g. attached code). */
       ragQuery?: string;
+      /**
+       * Checked place of this message (dock, T-533). Adds the place line in
+       * front of the user message, the link rule, and place-aware replay.
+       */
+      place?: ResolvedPlace;
     } = {},
   ): Promise<ContextBuildResult> {
     const ownerObj = typeof owner === 'string' ? { projectId: owner } : owner;
     const projectId = ownerObj.projectId;
     const customerId = ownerObj.customerId;
-    if (!projectId && !customerId) {
-      throw new Error('chat context requires projectId or customerId');
-    }
+    // Without an owner (dock message without a place) there is no RAG search:
+    // the index is project/customer-bound, the model uses read tools instead.
+    const hasOwner = Boolean(projectId || customerId);
+    const place = options.place;
     const toolsEnabled = options.toolsEnabled ?? false;
     const topK = options.topK ?? (toolsEnabled ? 3 : 6);
     const historyLimit = options.historyLimit ?? 10;
@@ -115,16 +131,20 @@ export class ChatContextService {
     }
 
     let ragResults: Awaited<ReturnType<RagService['search']>> = [];
-    try {
-      ragResults = await this.rag.search(options.ragQuery ?? userMessage, projectId, undefined, topK, customerId);
-    } catch (err: unknown) {
-      this.logger.warn(`RAG search unavailable: ${errorMessage(err)}`);
+    if (hasOwner) {
+      try {
+        ragResults = await this.rag.search(options.ragQuery ?? userMessage, projectId, undefined, topK, customerId);
+      } catch (err: unknown) {
+        this.logger.warn(`RAG search unavailable: ${errorMessage(err)}`);
+      }
     }
 
+    // With a place the model links entries, so it needs their ids.
+    const hitId = (id: string): string => (place ? ` (id: ${id})` : '');
     const contextSection =
       ragResults.length > 0
         ? ragResults
-            .map((r, i) => `(${i + 1}) [${r.entity}] ${r.title}\n${r.content.slice(0, 400)}`)
+            .map((r, i) => `(${i + 1}) [${r.entity}] ${r.title}${hitId(r.id)}\n${r.content.slice(0, 400)}`)
             .join('\n\n')
         : '(keine relevanten Treffer im RAG-Index)';
 
@@ -132,7 +152,7 @@ export class ChatContextService {
     const ownerIdLabel = projectId ? 'projectId' : 'customerId';
     const ownerIdValue = projectId || customerId || '';
 
-    const toolUsageHint = toolsEnabled
+    const toolUsageHint = toolsEnabled && hasOwner
       ? `
 
 Du hast Tools, mit denen du Live-Daten aus dem ${ownerLabel} abrufen kannst (z.B. \`todo_list\`, \`milestone_list\`, \`rag_search\`, \`knowledge_search\`).
@@ -194,7 +214,10 @@ Wenn der User dir signalisiert "GO" / "okay" / "erstelle Milestone": Rufe \`mile
 `
       : '';
 
-    const systemPrompt = `${briefingBlock}${rolePromptBlock}Du bist ein technischer Assistent für ${projectId ? `das Softwareprojekt "${ownerName}"` : `den Kunden "${ownerName}"`}.
+    const linkRule = place ? LINK_RULE_BLOCK : '';
+
+    const systemPrompt = hasOwner
+      ? `${briefingBlock}${rolePromptBlock}Du bist ein technischer Assistent für ${projectId ? `das Softwareprojekt "${ownerName}"` : `den Kunden "${ownerName}"`}.
 Antworte präzise und auf Deutsch. Nutze den bereitgestellten ${projectId ? 'Projektkontext' : 'Kundenkontext'} als Quelle.
 Wenn der Kontext die Frage nicht eindeutig beantwortet, sag das klar statt zu raten.
 Verweise nach Möglichkeit auf konkrete Einträge (z.B. "laut (2) im Kontext").${toolUsageHint}
@@ -204,17 +227,25 @@ Verweise nach Möglichkeit auf konkrete Einträge (z.B. "laut (2) im Kontext").$
 - Beschreibung: ${description}${projectId ? `\n- Tech-Stack: ${techStack}` : ''}${instructions}
 
 # Relevanter Kontext
-${contextSection}${attachmentSection}`;
+${contextSection}${attachmentSection}${linkRule}`
+      : `${briefingBlock}${rolePromptBlock}Du bist ein technischer Assistent für DevGrimoire.
+Antworte präzise und auf Deutsch. Wenn du eine Frage nicht sicher beantworten kannst, sag das klar statt zu raten.
+
+# Kontext
+Kein Projekt geöffnet; ${toolsEnabled ? 'nutze Lese-Tools mit projectId, Projektliste per Tool (`project_list`).' : 'in dieser Sitzung stehen keine Tools zur Verfügung, antworte aus allgemeinem Wissen.'}${attachmentSection}${linkRule}`;
 
     // Tool-only turns (IDE agent) come back as a short summary of their calls.
-    const historyMessages: LlmMessage[] = historyToLlmMessages(history, historyLimit);
+    // With a place, history turns carry their own place line (or are left out
+    // when the actor may not see their place).
+    const historyMessages: LlmMessage[] = historyToLlmMessages(history, historyLimit, { withPlaces: place !== undefined });
 
-    // Prepend the workspace context line to THIS turn's user message only —
-    // we deliberately don't rewrite history so older turns reflect what was
-    // active back then, not now.
-    const userContent = activeWorkspace
-      ? `${workspaceContextLine(activeWorkspace)}\n\n${userMessage}`
-      : userMessage;
+    // Prepend the place and workspace context lines to THIS turn's user
+    // message only — we deliberately don't rewrite history so older turns
+    // reflect what was active back then, not now.
+    const prefixes: string[] = [];
+    if (place) prefixes.push(placeLine(place));
+    if (activeWorkspace) prefixes.push(workspaceContextLine(activeWorkspace));
+    const userContent = prefixes.length > 0 ? `${prefixes.join('\n\n')}\n\n${userMessage}` : userMessage;
 
     const messages: LlmMessage[] = [
       { role: 'system', content: systemPrompt },

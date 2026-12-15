@@ -1,4 +1,5 @@
 import { isRecord } from '../common/narrow';
+import { placeLine, placeVisible, turnsOf } from './chat-place';
 import type { LlmMessage } from './chat-llm.service';
 import { withCodeRefs } from './code-refs';
 import type { ChatMessage } from './schemas/chat-session.schema';
@@ -65,17 +66,39 @@ export function summarizeToolCalls(calls: readonly { name?: string; arguments?: 
  * alternating (strict chat templates refuse two user messages in a row) and
  * the agent remembers what it did. An assistant turn with neither is dropped
  * (providers refuse empty messages).
+ *
+ * `withPlaces` (dock sessions): turns asked at a place the current actor may
+ * not see are left out entirely (before `limit` applies), and user messages
+ * carrying a place get its place line in front, so the model notices where
+ * each question was asked.
  */
-export function historyToLlmMessages(history: readonly ChatMessage[], limit: number): LlmMessage[] {
+export function historyToLlmMessages(
+  history: readonly ChatMessage[],
+  limit: number,
+  opts: { withPlaces?: boolean } = {},
+): LlmMessage[] {
+  const withPlaces = opts.withPlaces === true;
+  const visible = withPlaces ? visibleMessages(history) : history;
   const out: LlmMessage[] = [];
-  for (const m of history.slice(-limit)) {
+  for (const m of visible.slice(-limit)) {
     if (m.role === 'system') continue;
     if (m.role === 'assistant' && m.content.trim() === '') {
       if (m.toolCalls && m.toolCalls.length > 0) out.push({ role: 'assistant', content: summarizeToolCalls(m.toolCalls) });
       continue;
     }
     const content = m.role === 'user' && m.codeRefs && m.codeRefs.length > 0 ? withCodeRefs(m.content, m.codeRefs) : m.content;
-    out.push({ role: m.role, content });
+    const placed = withPlaces && m.role === 'user' && m.place ? `${placeLine(m.place)}\n\n${content}` : content;
+    out.push({ role: m.role, content: placed });
+  }
+  return out;
+}
+
+/** The messages of all turns whose place the current actor may see. */
+function visibleMessages(history: readonly ChatMessage[]): ChatMessage[] {
+  const out: ChatMessage[] = [];
+  for (const turn of turnsOf(history)) {
+    if (!placeVisible(turn.place)) continue;
+    out.push(...history.slice(turn.start, turn.end + 1));
   }
   return out;
 }
