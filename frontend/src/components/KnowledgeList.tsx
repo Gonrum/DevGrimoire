@@ -1,4 +1,5 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Knowledge, api } from '../api/client';
 import { errorMessage, optionOr } from '../lib/narrow';
@@ -184,6 +185,27 @@ export default function KnowledgeList({
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [editingEntry, setEditingEntry] = useState<Knowledge | null>(null);
+  const [searchParams] = useSearchParams();
+  const targetId = searchParams.get('id');
+  const [handledId, setHandledId] = useState<string | null>(null);
+  const [highlightId, setHighlightId] = useState<string | null>(null);
+
+  // Open an entry linked via ?id=: clear the category filter, then highlight it.
+  // Adjusted during render (not in an effect); runs once per id, as soon as the
+  // entry is present (entries may load late).
+  if (targetId && handledId !== targetId && entries.some((e) => e._id === targetId)) {
+    setHandledId(targetId);
+    setSelectedCategory(null);
+    setHighlightId(targetId);
+  }
+
+  // Scroll after the card has rendered; drop the highlight after 3 s.
+  useEffect(() => {
+    if (!highlightId || showForm) return;
+    document.getElementById(`knowledge-${highlightId}`)?.scrollIntoView({ block: 'center' });
+    const timer = setTimeout(() => setHighlightId(null), 3000);
+    return () => clearTimeout(timer);
+  }, [highlightId, showForm]);
 
   const categories = useMemo(() => {
     const cats = new Set<string>();
@@ -263,7 +285,11 @@ export default function KnowledgeList({
       ) : (
         <div className="space-y-4">
           {visibleEntries.map((e) => (
-            <Card key={e._id}>
+            <Card
+              key={e._id}
+              id={`knowledge-${e._id}`}
+              className={e._id === highlightId ? 'ring-2 ring-indigo-400' : undefined}
+            >
               <div className="flex items-center justify-between gap-2 mb-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <h3 className="text-sm font-semibold truncate">{e.topic}</h3>
