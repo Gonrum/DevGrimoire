@@ -133,8 +133,11 @@ export function placeLine(place: ResolvedPlace | ChatMessagePlace | undefined): 
   if (!place || (!place.projectId && !place.customerId)) return '[Ort: keiner]';
   const kind = place.projectId ? 'Projekt' : 'Kunde';
   const id = (place.projectId ?? place.customerId ?? '').toString();
-  const name = oneLine(place.label ?? '') || id;
-  const tab = place.page ? ` · Tab ${oneLine(place.page)}` : '';
+  // Quote and bracket characters are stripped so a name cannot close the
+  // quoted label and forge a second marker.
+  const name = oneLine((place.label ?? '').replace(/[„“"[\]]/g, '')) || id;
+  // Stored pages are re-validated: only the hint format is ever rendered.
+  const tab = place.page && PAGE_RE.test(place.page) ? ` · Tab ${place.page}` : '';
   return `[Ort: ${kind} „${name}“${tab}]`;
 }
 
