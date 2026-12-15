@@ -102,18 +102,35 @@ export class GatewayProcessor extends WorkerHost {
           // workflow branch added in Task 13
           throw new Error(`purpose_not_implemented:${purpose}`);
         }
-        this.health.recordSuccess(slot.id);
+        // A turn the client cancelled ends with `done` too (the runner stops
+        // on the cancel flag). It says nothing about the endpoint: neither
+        // health credit nor an `ok` in the usage stats (T-544).
+        const cancelled = this.relay.isCancelled(jobId);
+        if (!cancelled) this.health.recordSuccess(slot.id);
         await this.safeRecord({
           purpose, endpointId: slot.id, model: slot.model,
           ...ZERO_USAGE,
-          durationMs: Date.now() - startedAt, status: 'ok',
+          durationMs: Date.now() - startedAt, status: cancelled ? 'cancelled' : 'ok',
         });
         this.allocator.release(slot.id);
         return;
       } catch (err: unknown) {
         this.allocator.release(slot.id);
-        this.health.recordFailure(slot.id);
         lastErrMessage = errorMessage(err);
+        // The client is gone: an error now is most likely the abort itself
+        // (or cannot be told apart from it), so the endpoint is not marked
+        // down for it (T-544); and a failover would only start a generation
+        // nobody reads, on another endpoint's slot.
+        if (this.relay.isCancelled(jobId)) {
+          await this.safeRecord({
+            purpose, endpointId: slot.id, model: slot.model,
+            ...ZERO_USAGE,
+            durationMs: Date.now() - startedAt, status: 'cancelled', error: lastErrMessage,
+          });
+          this.relay.publish(jobId, { type: 'error', status: 499, message: `abgebrochen: ${lastErrMessage}` });
+          return;
+        }
+        this.health.recordFailure(slot.id);
         await this.safeRecord({
           purpose, endpointId: slot.id, model: slot.model,
           ...ZERO_USAGE,
@@ -123,12 +140,6 @@ export class GatewayProcessor extends WorkerHost {
         // duplicate output). Embed is atomic → always retriable.
         if (hasCommittedOutput(err)) {
           this.relay.publish(jobId, { type: 'error', status: 502, message: lastErrMessage });
-          return;
-        }
-        // The client is gone: a failover would only start a new generation
-        // nobody reads, on another endpoint's slot.
-        if (this.relay.isCancelled(jobId)) {
-          this.relay.publish(jobId, { type: 'error', status: 499, message: `abgebrochen: ${lastErrMessage}` });
           return;
         }
         tried.add(slot.id);

@@ -416,8 +416,68 @@ async function noFailoverAfterCancel() {
   assert.ok(events.some((e) => e.type === 'error'), 'the job still ends its relay stream');
 }
 
+// T-544: a cancelled turn says nothing about the endpoint — no health credit,
+// no health penalty, and `cancelled` instead of `ok`/`error` in the usage stats.
+function healthAndUsageHarness(run) {
+  const relay = new StreamRelay();
+  const slot = { id: 'a', provider: 'openai-compatible', baseUrl: 'http://a', model: 'm', timeoutMs: 1 };
+  const allocator = { acquire: async (_p, f) => (f && f.exclude && f.exclude.has('a') ? null : slot), release() {} };
+  const health = { success: 0, failure: 0, recordSuccess() { this.success += 1; }, recordFailure() { this.failure += 1; } };
+  const usage = [];
+  const proc = new GatewayProcessor(allocator, { getDecryptedApiKey: async () => null }, {}, health, { record: async (r) => { usage.push(r.status); } }, relay, { run: (jobId) => run(relay, jobId) });
+  return { relay, health, usage, proc };
+}
+
+async function cancelledTurnCountsAsCancelled() {
+  // The runner ends a cancelled turn normally (break on the flag → `done`).
+  const { relay, health, usage, proc } = healthAndUsageHarness(async (r, jobId) => {
+    r.cancel(jobId);
+    r.publish(jobId, { type: 'done', usage: {} });
+  });
+  relay.subscribe('job-c').subscribe({ next: () => {} });
+  await proc.process({ id: 'job-c', token: 't', timestamp: Date.now(), data: { purpose: 'chat', payload: {} } });
+  assert.deepEqual(usage, ['cancelled'], 'a cancelled turn was recorded as ok');
+  assert.equal(health.success, 0, 'a cancelled turn credited the endpoint');
+  assert.equal(health.failure, 0);
+}
+
+async function errorWithCancelDoesNotMarkDown() {
+  const { relay, health, usage, proc } = healthAndUsageHarness(async (r, jobId) => {
+    r.cancel(jobId);
+    const e = new Error('socket hang up');
+    e.committed = true; // even after streamed output
+    throw e;
+  });
+  const events = [];
+  relay.subscribe('job-e').subscribe({ next: (e) => events.push(e) });
+  await proc.process({ id: 'job-e', token: 't', timestamp: Date.now(), data: { purpose: 'chat', payload: {} } });
+  assert.equal(health.failure, 0, 'an error coinciding with the cancel marked the endpoint down');
+  assert.deepEqual(usage, ['cancelled']);
+  assert.ok(events.some((e) => e.type === 'error' && e.status === 499), 'the job must end with 499');
+}
+
+async function realErrorStillCounts() {
+  const { relay, health, usage, proc } = healthAndUsageHarness(async () => { throw new Error('provider 500'); });
+  relay.subscribe('job-r').subscribe({ next: () => {} });
+  await proc.process({ id: 'job-r', token: 't', timestamp: Date.now(), data: { purpose: 'chat', payload: {} } });
+  assert.equal(health.failure, 1, 'a real provider error no longer counts');
+  assert.deepEqual(usage, ['error']);
+}
+
+async function okTurnStillCounts() {
+  const { relay, health, usage, proc } = healthAndUsageHarness(async (r, jobId) => { r.publish(jobId, { type: 'done', usage: {} }); });
+  relay.subscribe('job-o').subscribe({ next: () => {} });
+  await proc.process({ id: 'job-o', token: 't', timestamp: Date.now(), data: { purpose: 'chat', payload: {} } });
+  assert.equal(health.success, 1);
+  assert.deepEqual(usage, ['ok']);
+}
+
 (async () => {
   const cases = [
+    ['a cancelled turn is recorded as cancelled, no health credit (T-544)', cancelledTurnCountsAsCancelled],
+    ['an error coinciding with a cancel does not mark the endpoint down (T-544)', errorWithCancelDoesNotMarkDown],
+    ['a real provider error still counts against the endpoint', realErrorStillCounts],
+    ['a normal turn still counts as ok', okTurnStillCounts],
     ['openai tool call streaming longer than the idle window', () => slowToolCallDoesNotIdleOut('openai-compatible', openAiToolChunks(20))],
     ['anthropic tool call streaming longer than the idle window', () => slowToolCallDoesNotIdleOut('anthropic', anthropicToolChunks(20))],
     ['cancel aborts the upstream request and frees the worker', cancelAbortsUpstream],
