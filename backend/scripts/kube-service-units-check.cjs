@@ -682,6 +682,21 @@ function makeSecretsService() {
     return { svc, doc, transport, clusterModel };
   }
 
+  await check('update lehnt das Umschalten von allowInsecureTls ab, auch als Admin (T-478)', async () => {
+    const { svc, doc } = await makeTunnelCluster();
+    for (const role of [UserRole.USER, UserRole.ADMIN]) {
+      const err = await asActor(role, () => svc.update(String(doc._id), { allowInsecureTls: true }))
+        .then(() => null, (e) => e);
+      assert.ok(err, `${role}: Umschalten wurde akzeptiert`);
+      assert.equal(err.status, 400);
+      assert.match(String(err.message), /allowInsecureTls/);
+    }
+    // The stored value itself may be sent back (forms that echo the record).
+    const out = await asActor(UserRole.USER, () => svc.update(String(doc._id), { allowInsecureTls: false, label: 'X2' }));
+    assert.equal(out.allowInsecureTls, false);
+    assert.equal(out.label, 'X2');
+  });
+
   await check('update ändert Metadaten und schreibt sie zurück', async () => {
     const { svc, doc, clusterModel } = await makeTunnelCluster();
     const out = await svc.update(String(doc._id), {

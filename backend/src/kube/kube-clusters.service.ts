@@ -341,7 +341,16 @@ export class KubeClustersService {
     }
     if (dto.readOnly !== undefined) doc.readOnly = dto.readOnly;
     if (dto.allowMcpWrites !== undefined) doc.allowMcpWrites = dto.allowMcpWrites;
-    if (dto.allowInsecureTls !== undefined) doc.allowInsecureTls = dto.allowInsecureTls;
+    // `allowInsecureTls` is the receipt given at create() for a kubeconfig
+    // without CA / with insecure-skip-tls-verify. The kubeconfig cannot be
+    // changed afterwards, so neither can the receipt — not even by an admin:
+    // toggling it would only make the UI badge disagree with the stored
+    // kubeconfig (T-478). Sending the current value stays harmless.
+    if (dto.allowInsecureTls !== undefined && dto.allowInsecureTls !== doc.allowInsecureTls) {
+      throw new BadRequestException(
+        'allowInsecureTls ist die Quittung beim Anlegen und danach nicht änderbar — für eine andere Kubeconfig einen neuen Cluster anlegen',
+      );
+    }
     // Normalisiert wie in create(): das DTO lässt `prometheus.path` optional,
     // das Schema verlangt `path: string`. Siehe normalizePrometheus() oben —
     // kein `as`-Umweg, der Wert wird explizit befüllt.

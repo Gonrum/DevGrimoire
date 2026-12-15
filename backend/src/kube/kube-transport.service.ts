@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Optional } from '@nestjs/common';
+import { BadRequestException, Injectable, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { SshSessionService } from '../ssh/ssh-session.service';
 import { outboundGuard } from '../common/outbound-guard';
 import { isIP } from 'node:net';
@@ -18,6 +18,21 @@ interface TunnelEntry {
   refs: number;
   close: () => void;
   idleTimer?: NodeJS.Timeout;
+  /** Set once the tunnel has been closed; it is never closed a second time (T-478). */
+  closed?: boolean;
+}
+
+/** How often resolve() retries when its tunnel was invalidated while it waited (T-478). */
+const MAX_INVALIDATED_RETRIES = 3;
+
+function closeEntryOnce(entry: TunnelEntry): void {
+  if (entry.closed) return;
+  entry.closed = true;
+  if (entry.idleTimer) {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = undefined;
+  }
+  entry.close();
 }
 
 const DEFAULT_IDLE_TTL_MS = 5 * 60 * 1000;
@@ -144,28 +159,19 @@ export class KubeTransportService {
     }
     const dstPort = target.port ? Number(target.port) : 443;
 
-    let entryPromise = this.tunnels.get(key);
-    if (!entryPromise) {
-      entryPromise = this.sshSessionService
-        // Der vierte Parameter ist die Bruchmeldung: stirbt der SSH-Client
-        // (Bastion-Reboot, sshd-Restart, Netz-Flap), verwirft der Listener
-        // sich selbst und sagt hier Bescheid, damit der Cache-Eintrag
-        // verschwindet statt auf einen toten Tunnel zu zeigen.
-        .openTunnel(sshConnectionId, target.hostname, dstPort, () => { this.invalidate(key); })
-        .then((opened): TunnelEntry => ({ localPort: opened.localPort, refs: 0, close: opened.close }));
-      this.tunnels.set(key, entryPromise);
-      // Schlägt das Öffnen fehl, darf der Key nicht dauerhaft mit einem
-      // abgelehnten Promise belegt bleiben — sonst könnte kein späterer
-      // Aufruf je wieder einen Tunnel für diesen Cluster aufbauen. Nur
-      // löschen, wenn zwischenzeitlich kein neuerer Versuch den Slot bereits
-      // übernommen hat.
-      const pending = entryPromise;
-      pending.catch(() => {
-        if (this.tunnels.get(key) === pending) this.tunnels.delete(key);
-      });
+    // A tunnel invalidated while this call waited for it is not used (T-478):
+    // invalidate() closes it, and taking a ref on it would hand out a dead
+    // tunnel. The map then holds no entry (or a newer one), so try again.
+    let entryPromise: Promise<TunnelEntry> | undefined;
+    let entry: TunnelEntry | undefined;
+    for (let attempt = 0; attempt < MAX_INVALIDATED_RETRIES && !entry; attempt += 1) {
+      entryPromise = this.acquireEntry(key, sshConnectionId, target.hostname, dstPort);
+      const candidate = await entryPromise;
+      if (this.tunnels.get(key) === entryPromise && !candidate.closed) entry = candidate;
     }
-
-    const entry = await entryPromise;
+    if (!entry || !entryPromise) {
+      throw new ServiceUnavailableException('SSH-Tunnel wurde während des Aufbaus wiederholt verworfen');
+    }
 
     if (entry.idleTimer) {
       clearTimeout(entry.idleTimer);
@@ -184,11 +190,13 @@ export class KubeTransportService {
     // Refcount-Korruption. releaseEntry() enthält die einzige Stelle, die
     // "auf 0 gefallen → schließen" auslöst, daher muss auch dieser
     // Fehlerpfad dort durch.
+    const held = entry;
+    const heldPromise = entryPromise;
     let endpoint: { url: string; servername: string };
     try {
-      endpoint = rewriteServerUrl(cluster.clusterServer, entry.localPort);
+      endpoint = rewriteServerUrl(cluster.clusterServer, held.localPort);
     } catch (err) {
-      this.releaseEntry(key, entryPromise, entry);
+      this.releaseEntry(key, heldPromise, held);
       throw err;
     }
 
@@ -204,9 +212,35 @@ export class KubeTransportService {
         // Key. Ein erneuter Lookup würde bei gleichzeitigen Aufrufen den
         // jeweils aktuellen (u.U. fremden) Map-Eintrag treffen und dessen
         // Refcount statt des eigenen verändern.
-        this.releaseEntry(key, entryPromise, entry);
+        this.releaseEntry(key, heldPromise, held);
       },
     };
+  }
+
+  /** The cached tunnel promise for `key`, opening one if there is none. */
+  private acquireEntry(key: string, sshConnectionId: string, hostname: string, dstPort: number): Promise<TunnelEntry> {
+    let entryPromise = this.tunnels.get(key);
+    if (!entryPromise) {
+      entryPromise = this.sshSessionService
+        // Der vierte Parameter ist die Bruchmeldung: stirbt der SSH-Client
+        // (Bastion-Reboot, sshd-Restart, Netz-Flap), verwirft der Listener
+        // sich selbst und sagt hier Bescheid, damit der Cache-Eintrag
+        // verschwindet statt auf einen toten Tunnel zu zeigen.
+        .openTunnel(sshConnectionId, hostname, dstPort, () => { this.invalidate(key); })
+        .then((opened): TunnelEntry => ({ localPort: opened.localPort, refs: 0, close: opened.close }));
+      this.tunnels.set(key, entryPromise);
+      // Schlägt das Öffnen fehl, darf der Key nicht dauerhaft mit einem
+      // abgelehnten Promise belegt bleiben — sonst könnte kein späterer
+      // Aufruf je wieder einen Tunnel für diesen Cluster aufbauen. Nur
+      // löschen, wenn zwischenzeitlich kein neuerer Versuch den Slot bereits
+      // übernommen hat.
+      const pending = entryPromise;
+      pending.catch(() => {
+        if (this.tunnels.get(key) === pending) this.tunnels.delete(key);
+      });
+    }
+
+    return entryPromise;
   }
 
   /**
@@ -237,13 +271,7 @@ export class KubeTransportService {
     if (!pending) return;
     this.tunnels.delete(key);
     pending.then(
-      (entry) => {
-        if (entry.idleTimer) {
-          clearTimeout(entry.idleTimer);
-          entry.idleTimer = undefined;
-        }
-        entry.close();
-      },
+      (entry) => { closeEntryOnce(entry); },
       () => {
         // Das Öffnen war ohnehin fehlgeschlagen — es gibt nichts zu
         // schliessen, und die Ablehnung ist hier bereits behandelt.
@@ -254,9 +282,11 @@ export class KubeTransportService {
   private releaseEntry(key: string, entryPromise: Promise<TunnelEntry>, entry: TunnelEntry): void {
     entry.refs -= 1;
     if (entry.refs > 0) return;
+    // Already closed by invalidate(): nothing left to close or schedule.
+    if (entry.closed) return;
     const closeNow = () => {
       if (entry.refs > 0) return;
-      entry.close();
+      closeEntryOnce(entry);
       // Nur aus der Map nehmen, wenn dort noch genau dieser Tunnel hängt —
       // ein zwischenzeitlich neu geöffneter Tunnel für denselben Cluster
       // darf nicht durch das verspätete Aufräumen eines alten entfernt

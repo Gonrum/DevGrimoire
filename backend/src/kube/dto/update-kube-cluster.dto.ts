@@ -29,6 +29,7 @@ export class UpdateKubeClusterDto {
   @IsOptional() @IsBoolean()
   allowMcpWrites?: boolean;
 
+  /** Accepted only with the stored value: the receipt is fixed at create() (T-478). */
   @IsOptional() @IsBoolean()
   allowInsecureTls?: boolean;
 

@@ -201,10 +201,14 @@ function check(label, fn) {
   });
 
   await check('invalidate() schliesst auch einen Tunnel, den noch jemand hält (Bastion gewechselt)', async () => {
+    // idleTtlMs 0 (T-478): the trailing release() schedules closeNow via
+    // setImmediate, which really fires here. With a 60 s TTL it never did,
+    // and closed === 1 held only because nothing ran — not because the
+    // tunnel is closed exactly once.
     let closed = 0;
     const svc = new KubeTransportService({
       openTunnel: async () => ({ localPort: 41234, close: () => { closed += 1; } }),
-    }, { idleTtlMs: 60_000 });
+    }, { idleTtlMs: 0 });
     const cluster = { transport: 'ssh-tunnel', clusterServer: 'https://prod:6443', _id: 'inv-2', sshConnectionId: 's1' };
     const a = await svc.resolve(cluster);
     svc.invalidate('inv-2');
@@ -214,6 +218,52 @@ function check(label, fn) {
     a.release();
     await new Promise((r) => setImmediate(r));
     assert.equal(closed, 1, 'release() nach invalidate() hat ein zweites Mal geschlossen');
+  });
+
+  await check('invalidate() während des ersten Aufbaus: Wartende bekommen einen frischen Tunnel, keinen toten (T-478)', async () => {
+    let opened = 0;
+    const closedPorts = [];
+    let releaseFirst;
+    const svc = new KubeTransportService({
+      openTunnel: async () => {
+        opened += 1;
+        const localPort = 41300 + opened;
+        if (opened === 1) await new Promise((r) => { releaseFirst = r; });
+        return { localPort, close: () => { closedPorts.push(localPort); } };
+      },
+    }, { idleTtlMs: 60_000 });
+    const cluster = { transport: 'ssh-tunnel', clusterServer: 'https://prod:6443', _id: 'race-1', sshConnectionId: 's1' };
+    const first = svc.resolve(cluster);
+    const second = svc.resolve(cluster);
+    await new Promise((r) => setImmediate(r));
+    svc.invalidate('race-1'); // e.g. update() changed the bastion mid-open
+    releaseFirst();
+    const [a, b] = await Promise.all([first, second]);
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(closedPorts, [41301], 'der verworfene Tunnel wurde nicht (genau einmal) geschlossen');
+    assert.equal(opened, 2, 'es wurde nicht genau ein Ersatz-Tunnel aufgebaut');
+    assert.equal(a.url, 'https://127.0.0.1:41302', 'erster Wartender bekam den toten Tunnel');
+    assert.equal(b.url, 'https://127.0.0.1:41302', 'zweiter Wartender bekam den toten Tunnel');
+    a.release();
+    b.release();
+  });
+
+  await check('ein dauerhaft verworfener Aufbau endet nach wenigen Versuchen mit 503 statt endlos (T-478)', async () => {
+    let opened = 0;
+    let svc;
+    svc = new KubeTransportService({
+      openTunnel: async () => {
+        opened += 1;
+        // Every open is invalidated before the caller can take it.
+        Promise.resolve().then(() => svc.invalidate('race-2'));
+        return { localPort: 41400 + opened, close: () => {} };
+      },
+    }, { idleTtlMs: 60_000 });
+    const cluster = { transport: 'ssh-tunnel', clusterServer: 'https://prod:6443', _id: 'race-2', sshConnectionId: 's1' };
+    const err = await svc.resolve(cluster).then(() => null, (e) => e);
+    assert.ok(err, 'resolve() hätte scheitern müssen');
+    assert.equal(err.getStatus?.(), 503);
+    assert.equal(opened, 3, 'Anzahl der Versuche ist nicht begrenzt');
   });
 
   await check('invalidate() auf unbekanntem Cluster ist ein No-Op', () => {

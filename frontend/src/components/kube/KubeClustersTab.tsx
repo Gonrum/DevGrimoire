@@ -151,7 +151,7 @@ export function KubeClustersTab({ scope }: KubeClustersTabProps) {
                     variant="danger"
                     confirmVariant="danger-solid"
                     label={t('kube.tab.delete')}
-                    confirmLabel={t('kube.tab.confirmDelete', { label: cluster.label })}
+                    confirmLabel={t('kube.tab.confirmDelete')}
                     disabled={busyId === cluster._id}
                     onConfirm={() => remove(cluster)}
                   />
