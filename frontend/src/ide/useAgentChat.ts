@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import {
   api,
   ApiError,
+  isTurnInProgress,
   type AgentAllowSuggestion,
   type ChatContextRef,
   type ChatMessage,
@@ -294,8 +295,12 @@ export function useAgentChat(context: AgentChatContext, hooks: AgentChatHooks = 
     };
   }, [finish, setStreaming]);
 
-  /** Runs one stream (new message or resume) to its end; a paused stream leaves the turn open. */
-  const runStream = useCallback(async (sessionId: string, abort: AbortController, run: () => Promise<void>) => {
+  /**
+   * Runs one stream (new message or resume) to its end; a paused stream leaves the turn open.
+   * Returns 'busy' when the server refused it because another turn of the session runs
+   * (409 turn_in_progress, T-561): nothing was stored and the caller undoes its local changes.
+   */
+  const runStream = useCallback(async (sessionId: string, abort: AbortController, run: () => Promise<void>): Promise<'busy' | undefined> => {
     try {
       await run();
       // Closed without `done`/`error` and not paused: still end the turn.
@@ -306,6 +311,10 @@ export function useAgentChat(context: AgentChatContext, hooks: AgentChatHooks = 
       if (finished && finished.sessionId === sessionId) void syncFromServer(sessionId, finished.message);
     } catch (err) {
       if (isAbortError(err) || abort.signal.aborted) return;
+      if (isTurnInProgress(err)) {
+        setNotes((n) => [...n, t('ide.agent.turnInProgress')]);
+        return 'busy';
+      }
       if (err instanceof ApiError && err.status === 404 && err.code === 'proposal_expired') {
         setNotes((n) => [...n, t('ide.agent.proposalExpired')]);
       } else {
@@ -346,9 +355,17 @@ export function useAgentChat(context: AgentChatContext, hooks: AgentChatHooks = 
     abortRef.current = abort;
     pausedRef.current = false;
     setStreaming({ content: '', contextRefs: [], toolCalls: [], phase: 'queued' });
-    await runStream(sessionId, abort, () =>
+    const outcome = await runStream(sessionId, abort, () =>
       api.chat.streamMessage(sessionId, text, undefined, handlers(sessionId), abort.signal, undefined, undefined, agentRoleId, refs),
     );
+    if (outcome === 'busy') {
+      // Not stored by the server: the question leaves the local list again.
+      setStreaming(null);
+      setSession((prev) => (prev && prev._id === sessionId
+        ? { ...prev, messages: prev.messages.filter((m) => m !== userMessage) }
+        : prev));
+      return false;
+    }
     return true;
   }, [session, projectId, workspaceId, handlers, runStream, setStreaming, t]);
 
@@ -366,7 +383,7 @@ export function useAgentChat(context: AgentChatContext, hooks: AgentChatHooks = 
     setStreaming((s) => ({ ...s, phase: 'tool_call', activeToolName: p.name }));
     const onFirst = alwaysAllow ? () => hooksRef.current.onAllowListChanged?.() : undefined;
     try {
-      await runStream(p.sessionId, abort, () =>
+      const outcome = await runStream(p.sessionId, abort, () =>
         api.chat.resumeTool(
           p.sessionId,
           { callId: p.callId, approved, ...(approved && alwaysAllow ? { alwaysAllow } : {}) },
@@ -374,6 +391,12 @@ export function useAgentChat(context: AgentChatContext, hooks: AgentChatHooks = 
           abort.signal,
         ),
       );
+      if (outcome === 'busy') {
+        // The server kept the proposal (refused before it was taken): offer it again.
+        pausedRef.current = true;
+        abortRef.current = abort;
+        setProposal(p);
+      }
     } finally {
       if (decidingRef.current === decision) decidingRef.current = 0;
     }

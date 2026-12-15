@@ -542,6 +542,13 @@ export function AgentPanel({ workspace: initial, onCollapse }: { workspace: Work
         setDraft((d) => (d === text ? '' : d));
         useIdeStore.getState().removeSentCodeRefs(refs);
       })
+      .then((sent) => {
+        if (sent) return;
+        // Refused (e.g. 409 turn_in_progress, T-561): the text and chips come back
+        // unless something new was typed meanwhile. No-op when nothing was cleared.
+        setDraft((d) => (d === '' ? text : d));
+        useIdeStore.getState().restoreCodeRefs(refs);
+      })
       .finally(() => {
         submittingRef.current = false;
       });

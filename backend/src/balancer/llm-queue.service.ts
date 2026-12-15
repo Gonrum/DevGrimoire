@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
-import { Queue } from 'bullmq';
+import { Queue, type RedisClient } from 'bullmq';
 import { BALANCER_QUEUE, GatewayJobData, PURPOSE_PRIORITY } from './balancer.types';
 
 @Injectable()
@@ -16,5 +16,10 @@ export class LlmQueueService {
       backoff: { type: 'exponential', delay: 15_000 },
     });
     return String(job.id);
+  }
+
+  /** The queue's Redis connection, shared for short commands such as the chat turn lock (T-561). */
+  redis(): Promise<RedisClient> {
+    return this.queue.client;
   }
 }

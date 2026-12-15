@@ -113,6 +113,8 @@ interface IdeState {
   clearCodeRefs: () => void;
   /** Drops exactly the given (already sent) refs by identity; refs attached since stay. */
   removeSentCodeRefs: (sent: readonly ChatCodeRef[]) => void;
+  /** Puts refs of a refused send back in front (T-561); refs still attached are not doubled. */
+  restoreCodeRefs: (refs: readonly ChatCodeRef[]) => void;
   setAgentWidth: (width: number) => void;
   addTerminal: (initialInput?: string) => void;
   closeTerminal: (id: number) => void;
@@ -634,6 +636,10 @@ export const useIdeStore = create<IdeState>((set, get) => ({
 
   clearCodeRefs: () => set({ codeRefs: [] }),
   removeSentCodeRefs: (sent) => set({ codeRefs: get().codeRefs.filter((r) => !sent.includes(r)) }),
+  restoreCodeRefs: (refs) => {
+    const current = get().codeRefs;
+    set({ codeRefs: [...refs.filter((r) => !current.includes(r)), ...current] });
+  },
 
   setAgentWidth: (width) => {
     const agentWidth = clamp(Math.round(width), ...AGENT_RANGE);

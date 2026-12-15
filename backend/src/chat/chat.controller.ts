@@ -22,7 +22,8 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import type { Request, Response } from 'express';
 import { RequestContext, type AuthRequest } from '../common/request-context';
 import { errorMessage, isRecord, isUnknownArray } from '../common/narrow';
-import { parseCodeRefs, withCodeRefs } from './code-refs';
+import { parseCodeRefs, withCodeRefs, type CodeRef } from './code-refs';
+import { ChatTurnLocks, turnInProgressError, type TurnLockHandle } from './chat-turn-lock';
 import {
   DOCK_WRITE_ERROR,
   dockAllowsTool,
@@ -382,7 +383,19 @@ export class ChatController {
     private readonly workspaces: WorkspacesService,
     private readonly activity: ChatActivityService,
     private readonly agentRoles: AgentRolesService,
+    private readonly turnLocks: ChatTurnLocks,
   ) {}
+
+  /**
+   * One turn per chat session (T-561): the second of two concurrent sends gets
+   * 409 `turn_in_progress` and stores nothing. Callers take it after their
+   * access checks and release it in `finally`.
+   */
+  private async lockTurn(sessionId: string): Promise<TurnLockHandle> {
+    const lock = await this.turnLocks.acquire(sessionId);
+    if (!lock) throw turnInProgressError();
+    return lock;
+  }
 
   /**
    * Estimate output token count from raw text. Most providers don't expose
@@ -914,6 +927,18 @@ export class ChatController {
     const session = await this.chatService.findById(id, userId);
     // Same place check as prepare: the stored message carries the place.
     const turn = await this.turnPlace(session, dto.place);
+    const lock = await this.lockTurn(id);
+    try {
+      return await this.persistTurn(id, dto, userId, turn);
+    } finally {
+      await lock.release();
+    }
+  }
+
+  /** The body of `persistMessage`, run while holding the session's turn lock. */
+  private async persistTurn(id: string, dto: PersistChatMessageDto, userId: string | undefined, turn: TurnPlace) {
+    // Read again under the lock: the repeated-question check must see a turn that ended just before.
+    const session = await this.chatService.findById(id, userId);
     const isFirstQuestion = !session.messages.some((m) => m.role === 'user');
 
     // Resolve attachment refs for the user message (browser-mode parity with sendMessage).
@@ -1079,6 +1104,28 @@ export class ChatController {
     // The place of this message is checked before anything changes (T-533):
     // a 400/403/404 stores nothing and leaves an open proposal untouched.
     const turn = await this.turnPlace(session, dto.place);
+    // Taken after the checks above; a paused confirmation does not hold it,
+    // so a new message can still abandon the proposal (below).
+    const lock = await this.lockTurn(id);
+    try {
+      await this.streamTurn(id, dto, req, res, turn, codeRefs);
+    } finally {
+      await lock.release();
+    }
+  }
+
+  /** The turn of `sendMessage`, run while holding the session's turn lock (T-561). */
+  private async streamTurn(
+    id: string,
+    dto: SendChatMessageDto,
+    req: ChatRequest,
+    res: Response,
+    turn: TurnPlace,
+    codeRefs: CodeRef[],
+  ): Promise<void> {
+    const userId = req.user?.userId;
+    // Read again under the lock: the repeated-question check must see a turn that ended just before.
+    const session = await this.chatService.findById(id, userId);
     // A new message abandons a turn still waiting for a confirmation: its
     // proposal must not be resumable alongside (or after) this turn.
     this.pendingConfirmations.delete(id);
@@ -1424,6 +1471,27 @@ export class ChatController {
     }
     // Validated before anything changes: a 400 leaves the proposal open.
     const alwaysAllow = dto.alwaysAllow !== undefined ? ChatController.checkAlwaysAllow(pending, dto) : undefined;
+    // The resumed turn is a turn like any other (T-561); a 409 leaves the proposal open.
+    const lock = await this.lockTurn(id);
+    try {
+      await this.resumeTurn(id, dto, req, res, pending, alwaysAllow);
+    } finally {
+      await lock.release();
+    }
+  }
+
+  /** The body of `resumeTool`, run while holding the session's turn lock. */
+  private async resumeTurn(
+    id: string,
+    dto: ResumeChatToolDto,
+    req: ChatRequest,
+    res: Response,
+    pending: PendingConfirmation,
+    alwaysAllow: AgentAllowInput | undefined,
+  ): Promise<void> {
+    // A send that ran meanwhile abandoned the proposal (it deletes it under the lock).
+    if (this.pendingConfirmations.get(id) !== pending) throw new NotFoundException(PROPOSAL_EXPIRED);
+    const userId = req.user?.userId;
     this.pendingConfirmations.delete(id);
     // The actor of THIS request: rights and workspace state are checked anew.
     const actor: ToolActor = { user: req.user, apiKey: req.apiKey };

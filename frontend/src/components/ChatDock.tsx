@@ -17,6 +17,7 @@ import {
   Project,
   UserLlmConfig,
   api,
+  isTurnInProgress,
 } from '../api/client';
 import { streamBrowserLlm, BrowserLlmMessage } from '../api/browserLlmClient';
 import ToolConfirmDialog from './ToolConfirmDialog';
@@ -876,7 +877,7 @@ export default function ChatDock() {
         .resumeTool(sessionId, { callId, approved }, serverStreamHandlers(sessionId, '', abort), abort.signal)
         .catch((err: unknown) => {
           if (isAbortError(err) || abort.signal.aborted) return;
-          setError(errorMessage(err, t('common.error')));
+          setError(isTurnInProgress(err) ? t('chat.turnInProgress') : errorMessage(err, t('common.error')));
           setStreaming(null);
         });
     },
@@ -1187,7 +1188,8 @@ export default function ChatDock() {
           if (isAbortError(err) || abort.signal.aborted) {
             throw err;
           }
-          if (!fallbackAllowed) {
+          // Another turn of this conversation runs (T-561): the server would refuse too.
+          if (!fallbackAllowed || isTurnInProgress(err)) {
             throw err;
           }
           // Reset streaming state and replay against the server-side LLM
@@ -1200,7 +1202,13 @@ export default function ChatDock() {
         await runServerStream(sessionId, content, outgoingAttachmentIds, abort, place, activeBriefing);
       }
     } catch (err) {
-      if (!isAbortError(err)) {
+      if (isTurnInProgress(err)) {
+        // Refused before anything was stored (T-561): the question leaves the list
+        // again; "Erneut senden" brings it back with its attachments.
+        setSession((prev) => (prev ? { ...prev, messages: prev.messages.filter((m) => m !== userMsg) } : prev));
+        setError(t('chat.turnInProgress'));
+        setRetryDraft(content);
+      } else if (!isAbortError(err)) {
         setError(err instanceof Error ? err.message : 'Stream failed');
         setRetryDraft(content);
       }

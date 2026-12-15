@@ -34,6 +34,8 @@ require(path.resolve(__dirname, '..', 'node_modules', 'reflect-metadata'));
 const { WorkspaceAgentTools, WORKSPACE_AGENT_TOOLS } = loadCompiled('chat/workspace-agent-tools.js');
 const { ChatToolsService } = loadCompiled('chat/chat-tools.js');
 const { ChatController } = loadCompiled('chat/chat.controller.js');
+const { ChatTurnLocks, turnLockKey } = loadCompiled('chat/chat-turn-lock.js');
+const { createFakeTurnLockRedis } = require('./fake-turn-lock-redis.cjs');
 const { parseCodeRefs } = loadCompiled('chat/code-refs.js');
 const { WorkspacesService } = loadCompiled('workspaces/workspaces.service.js');
 const { RemoteError } = loadCompiled('workspaces/fs/remote-session.js');
@@ -148,9 +150,10 @@ function makeEnv(opts = {}) {
     },
   };
   const activity = { record: async () => undefined };
-  const c = new ChatController(chatService, llm, context, tools, {}, {}, workspaces, activity, {});
+  const redis = createFakeTurnLockRedis();
+  const c = new ChatController(chatService, llm, context, tools, {}, {}, workspaces, activity, {}, new ChatTurnLocks(async () => redis, { warn() {} }));
   return {
-    c, root, fake, wsDoc, otherWs, session, llmCalls, allowAdds, otherExecuted, appended, contextCalls, rounds,
+    c, root, redis, fake, wsDoc, otherWs, session, llmCalls, allowAdds, otherExecuted, appended, contextCalls, rounds,
     f: (rel) => path.join(root, rel),
   };
 }
@@ -805,6 +808,8 @@ async function main() {
     const first = await send(env);
     assert.equal(ofType(first, 'tool_confirm').length, 1);
     assert.ok(env.c.pendingConfirmations.has(String(env.session._id)));
+    // The pause holds no turn lock (T-561): the new message is accepted.
+    assert.equal(env.redis.holder(turnLockKey(String(env.session._id))), null);
     await send(env, 'etwas anderes');
     assert.ok(!env.c.pendingConfirmations.has(String(env.session._id)));
     await assert.rejects(() => resume(env, { callId: 'w1', approved: true }), (err) => {
@@ -813,6 +818,40 @@ async function main() {
       return true;
     });
     assert.ok(!fs.existsSync(env.f('a.txt')));
+  });
+
+  await check('T-561: IDE send while a turn runs -> 409 turn_in_progress, nothing stored; free afterwards', async () => {
+    const env = makeEnv({ contextDelayMs: 100 });
+    const first = send(env, 'eins');
+    await sleep(20);
+    await assert.rejects(() => send(env, 'zwei'), (err) => {
+      assert.equal(err.getStatus(), 409);
+      assert.equal(err.getResponse().error, 'turn_in_progress');
+      return true;
+    });
+    await first;
+    assert.deepEqual(env.appended.filter((m) => m.role === 'user').map((m) => m.content), ['eins']);
+    assert.equal(env.redis.holder(turnLockKey(String(env.session._id))), null);
+  });
+
+  await check('T-561: lock released after a resumed turn and after Stop over HTTP', async () => {
+    const env = makeEnv({ rounds: [round(tc('w1', 'ws_write', { path: 'a.txt', content: 'neu' }))] });
+    await send(env);
+    await resume(env, { callId: 'w1', approved: true });
+    assert.equal(env.redis.holder(turnLockKey(String(env.session._id))), null);
+    const env2 = makeEnv({
+      agentMode: 'direct',
+      rounds: [round(tc('r1', 'ws_read', { path: 'greet.js' })), delayed(300, round(tc('e1', 'ws_edit', EDIT)))],
+    });
+    fs.writeFileSync(env2.f('greet.js'), GREET);
+    await overHttp(
+      (req, res) => env2.c.sendMessage(String(env2.session._id), { content: 'go' }, req, res),
+      { content: 'go' },
+      { abortWhen: (ev) => ev.type === 'tool_result' && ev.id === 'r1' },
+    );
+    // overHttp may return before the handler's finally ran.
+    for (let i = 0; i < 100 && env2.redis.holder(turnLockKey(String(env2.session._id))); i += 1) await sleep(10);
+    assert.equal(env2.redis.holder(turnLockKey(String(env2.session._id))), null);
   });
 
   await check('M2: Stop while the preview is built -> no proposal stored, no tool_confirm', async () => {

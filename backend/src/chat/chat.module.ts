@@ -1,4 +1,4 @@
-import { forwardRef, Module } from '@nestjs/common';
+import { forwardRef, Logger, Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { ChatSession, ChatSessionSchema } from './schemas/chat-session.schema';
 import { ChatActivity, ChatActivitySchema } from './schemas/chat-activity.schema';
@@ -41,6 +41,8 @@ import { StacksModule } from '../stacks/stacks.module';
 import { ProjectsModule } from '../projects/projects.module';
 import { AgentRolesModule } from '../agent-roles/agent-roles.module';
 import { BalancerModule } from '../balancer/balancer.module';
+import { LlmQueueService } from '../balancer/llm-queue.service';
+import { ChatTurnLocks } from './chat-turn-lock';
 
 @Module({
   imports: [
@@ -90,6 +92,12 @@ import { BalancerModule } from '../balancer/balancer.module';
     WorkspaceAgentTools,
     ChatActivityService,
     EncryptionService,
+    {
+      // One running turn per chat session, on the balancer queue's Redis connection (T-561).
+      provide: ChatTurnLocks,
+      inject: [LlmQueueService],
+      useFactory: (queue: LlmQueueService) => new ChatTurnLocks(() => queue.redis(), new Logger('ChatTurnLock')),
+    },
   ],
   exports: [ChatService, ChatLlmService, ChatContextService, ChatActivityService, ChatToolsService],
 })

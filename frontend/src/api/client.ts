@@ -42,6 +42,14 @@ export class ApiError extends Error {
   }
 }
 
+/** `error` of the 409 a chat send gets while another turn of the session runs (T-561). */
+export const TURN_IN_PROGRESS = 'turn_in_progress';
+
+/** The send was refused because the conversation is still answering another message. */
+export function isTurnInProgress(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 409 && err.code === TURN_IN_PROGRESS;
+}
+
 async function apiError(res: Response): Promise<ApiError> {
   const code = await readErrorCode(res.clone());
   return new ApiError(await readErrorMessage(res), res.status, code);

@@ -36,7 +36,7 @@ import { BALANCER_QUEUE } from './balancer.types';
   ],
   exports: [
     LlmEndpointsService, LlmHealthService, EndpointAllocator, StreamRelay, LlmClient, LlmUsageService,
-    BalancerGateway,
+    BalancerGateway, LlmQueueService,
   ],
 })
 export class BalancerModule {}

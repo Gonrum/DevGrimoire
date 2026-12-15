@@ -14,6 +14,9 @@
  * - legacy project sessions and IDE agent sessions behave as before
  * - resending the question of a failed turn does not store it twice; worker
  *   retries reach the client as SSE `retry` (T-559)
+ * - one turn per session (T-561): a concurrent send / persist / resume gets
+ *   409 `turn_in_progress` and stores nothing; the lock is released after
+ *   success, error, client abort and a confirmation pause
  *
  * Drives `ChatController` with fakes (LLM, context, chat service, attachments)
  * and the real `ChatToolsService.execute` routing (dispatch stubbed).
@@ -36,6 +39,8 @@ require(path.resolve(__dirname, '..', 'node_modules', 'reflect-metadata'));
 
 const { ChatToolsService } = loadCompiled('chat/chat-tools.js');
 const { ChatController } = loadCompiled('chat/chat.controller.js');
+const { ChatTurnLocks, turnLockKey } = loadCompiled('chat/chat-turn-lock.js');
+const { createFakeTurnLockRedis } = require('./fake-turn-lock-redis.cjs');
 const { RequestContext } = loadCompiled('common/request-context.js');
 const mcpTools = loadCompiled('mcp-tools.js');
 const { CallToolRequestSchema, ListToolsRequestSchema } = loadCompiled(
@@ -107,6 +112,8 @@ function makeEnv(opts = {}) {
       for (const ev of round) {
         // Test-only markers: a failing turn, a worker retry notice (T-559).
         if (ev.throw) throw new Error(ev.throw);
+        // Holds the turn open until the test releases it (T-561).
+        if (ev.wait) { await ev.wait; continue; }
         if (ev.retry) { options.onRetry(ev.retry); continue; }
         yield ev;
       }
@@ -145,7 +152,9 @@ function makeEnv(opts = {}) {
   const minio = { isEnabled: () => true };
   const workspaces = { findById: async () => { throw new Error('no workspace'); } };
   const activity = { record: async () => undefined };
-  const c = new ChatController(chatService, llm, context, tools, attachments, minio, workspaces, activity, {});
+  const redis = createFakeTurnLockRedis();
+  const locks = new ChatTurnLocks(async () => redis, { warn() {} });
+  const c = new ChatController(chatService, llm, context, tools, attachments, minio, workspaces, activity, {}, locks);
   const addAttachment = (projectId) => {
     const id = oid().toString();
     attachmentDocs.set(id, {
@@ -153,7 +162,7 @@ function makeEnv(opts = {}) {
     });
     return id;
   };
-  return { c, session, titles, listMineCalls, dispatched, llmCalls, contextCalls, created, addAttachment, rounds };
+  return { c, session, titles, listMineCalls, dispatched, llmCalls, contextCalls, created, addAttachment, rounds, redis, locks };
 }
 
 function fakeReq(user = ACTOR) {
@@ -181,8 +190,7 @@ const tc = (id, name, args) => ({ type: 'tool_call', id, name, arguments: JSON.s
 const round = (...calls) => [...calls, { type: 'finish', reason: 'tool_calls' }];
 const ofType = (res, type) => res.events.filter((e) => e.type === type);
 
-async function send(env, body) {
-  const res = fakeRes();
+async function send(env, body, res = fakeRes()) {
   await asActor(() => env.c.sendMessage(String(env.session._id), { content: 'frage', ...body }, fakeReq(), res));
   return res;
 }
@@ -584,6 +592,98 @@ async function main() {
     const res = await send(env, { place: { projectId: A } });
     assert.deepEqual(ofType(res, 'retry'), [{ type: 'retry', ...info }]);
     assert.equal(ofType(res, 'done').length, 1);
+  });
+
+  // ---- T-561: one turn per session ----
+  const gate = () => {
+    let open;
+    const wait = new Promise((r) => { open = r; });
+    return { wait, open };
+  };
+  const until = async (cond) => {
+    for (let i = 0; i < 200 && !cond(); i += 1) await new Promise((r) => setImmediate(r));
+    assert.ok(cond(), 'condition not reached');
+  };
+  const lockHolder = (env) => env.redis.holder(turnLockKey(String(env.session._id)));
+  const userCount = (env) => env.session.messages.filter((m) => m.role === 'user').length;
+
+  await check('two concurrent sends: second gets 409 turn_in_progress, question stored once (T-561)', async () => {
+    const g = gate();
+    const env = makeEnv({ rounds: [[{ wait: g.wait }, { type: 'content', delta: 'ok' }, { type: 'finish', reason: 'stop' }]] });
+    const first = send(env, { content: 'Doppelt?', place: { projectId: A } });
+    await until(() => env.llmCalls.length === 1);
+    const err = await rejectsStatus(() => send(env, { content: 'Doppelt?', place: { projectId: A } }), 409);
+    assert.equal(err.getResponse().error, 'turn_in_progress');
+    assert.equal(userCount(env), 1);
+    g.open();
+    const res = await first;
+    assert.equal(ofType(res, 'done').length, 1, JSON.stringify(res.events));
+    assert.deepEqual(env.session.messages.map((m) => [m.role, m.content]), [['user', 'Doppelt?'], ['assistant', 'ok']]);
+    assert.equal(env.llmCalls.length, 1);
+    assert.equal(lockHolder(env), null, 'released after success');
+  });
+
+  await check('truly simultaneous sends (same tick): exactly one question stored (T-561)', async () => {
+    const env = makeEnv();
+    const results = await Promise.allSettled([
+      send(env, { content: 'Gleichzeitig', place: { projectId: A } }),
+      send(env, { content: 'Gleichzeitig', place: { projectId: A } }),
+    ]);
+    assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
+    const rejected = results.find((r) => r.status === 'rejected');
+    assert.equal(rejected.reason.getStatus(), 409);
+    assert.equal(userCount(env), 1);
+  });
+
+  await check('lock released after a failed turn (T-561)', async () => {
+    const env = makeEnv({ rounds: [[{ throw: 'down' }]] });
+    const res = await send(env, { place: { projectId: A } });
+    assert.equal(ofType(res, 'error').length, 1);
+    assert.equal(lockHolder(env), null);
+    await send(env, { place: { projectId: A } });
+  });
+
+  await check('lock released when the client aborts (T-561)', async () => {
+    const g = gate();
+    const env = makeEnv({ rounds: [[{ wait: g.wait }, { type: 'content', delta: 'zu spät' }, { type: 'finish', reason: 'stop' }]] });
+    const res = fakeRes();
+    const turn = send(env, { place: { projectId: A } }, res);
+    await until(() => env.llmCalls.length === 1);
+    assert.ok(lockHolder(env), 'held while the turn runs');
+    res.destroyed = true;
+    res.emit('close');
+    g.open();
+    await turn;
+    assert.equal(lockHolder(env), null);
+    await send(env, { content: 'nächste', place: { projectId: A } });
+  });
+
+  await check('a paused confirmation does not hold the lock; a new message still discards it (T-561)', async () => {
+    const env = makeEnv({ legacy: A, rounds: [round(tc('c1', 'todo_create', { title: 't' }))] });
+    const res = await send(env, {});
+    assert.equal(ofType(res, 'tool_confirm').length, 1, JSON.stringify(res.events));
+    assert.equal(lockHolder(env), null);
+    await send(env, { content: 'lieber anders' });
+    await rejectsStatus(() => resume(env, { callId: 'c1', approved: true }), 404);
+    assert.equal(env.dispatched.length, 0);
+  });
+
+  await check('send / resume / persist while a turn runs -> 409, nothing stored, proposal kept (T-561)', async () => {
+    const env = makeEnv({ legacy: A, rounds: [round(tc('c1', 'todo_create', { title: 't' }))] });
+    await send(env, {});
+    const before = env.session.messages.length;
+    const held = await env.locks.acquire(String(env.session._id));
+    await rejectsStatus(() => send(env, { content: 'neu' }), 409);
+    await rejectsStatus(() => resume(env, { callId: 'c1', approved: true }), 409);
+    await rejectsStatus(() => asActor(() => env.c.persistMessage(String(env.session._id), {
+      userContent: 'neu', assistantContent: 'Antwort',
+    }, fakeReq())), 409);
+    assert.equal(env.session.messages.length, before);
+    await held.release();
+    // The proposal survived the refused send and resume.
+    await resume(env, { callId: 'c1', approved: true });
+    assert.equal(env.dispatched.length, 1);
+    assert.equal(lockHolder(env), null);
   });
 
   await check('MCP chat_send / chat_get refuse dock sessions', async () => {
