@@ -15,6 +15,7 @@ import { User, UserDocument, UserRole } from '../auth/schemas/user.schema';
 import { PROJECT_CHANGED, ProjectChangeEvent } from '../events/project-event';
 import { errorMessage } from '../common/narrow';
 import type { CodeRef } from './code-refs';
+import { turnsOf, type ChatMessagePlace } from './chat-place';
 import { assertSafeCascadeId } from '../common/cascade-guard';
 import { WorkspacesService } from '../workspaces/workspaces.service';
 import { assertOwnerInScope, assertOwnerParamsInScope } from '../common/scope-guard';
@@ -27,7 +28,11 @@ interface AppendMessageInput {
   attachments?: ChatAttachmentRef[];
   metrics?: ChatResponseMetrics;
   codeRefs?: CodeRef[];
+  place?: ChatMessagePlace;
 }
+
+/** Shape produced by `ChatService.defaultTitle()` (de-DE, locale-dependent separators). */
+const DEFAULT_TITLE_RE = /^Chat \d{2}\.\d{2}\.\d{4}, \d{2}:\d{2}$/;
 
 @Injectable()
 export class ChatService implements OnModuleInit {
@@ -81,9 +86,7 @@ export class ChatService implements OnModuleInit {
     title?: string,
     binding: { workspaceId?: string; ideAgent?: boolean } = {},
   ): Promise<ChatSessionDocument> {
-    if (!owner.projectId && !owner.customerId) {
-      throw new BadRequestException('projectId or customerId is required');
-    }
+    // Neither id = a ChatDock session (one continuous conversation per user).
     if (owner.projectId && owner.customerId) {
       throw new BadRequestException('projectId and customerId are mutually exclusive');
     }
@@ -151,6 +154,98 @@ export class ChatService implements OnModuleInit {
   }
 
   /**
+   * All of the user's ChatDock sessions (dock and legacy project/customer
+   * ones, no IDE agent sessions), newest first. No message bodies: only the
+   * place label of the last user message is derived for the list.
+   */
+  async listMine(
+    userId: string,
+    opts: { limit?: number } = {},
+  ): Promise<Array<{
+    _id: Types.ObjectId;
+    title: string;
+    updatedAt?: Date;
+    projectId?: Types.ObjectId;
+    customerId?: Types.ObjectId;
+    lastPlaceLabel?: string;
+  }>> {
+    if (!Types.ObjectId.isValid(userId)) throw new BadRequestException('Invalid user id');
+    let query = this.chatModel
+      .find(
+        { userId: new Types.ObjectId(userId), ideAgent: { $ne: true }, archived: { $ne: true } },
+        { title: 1, updatedAt: 1, projectId: 1, customerId: 1, 'messages.role': 1, 'messages.place.label': 1 },
+      )
+      .sort({ updatedAt: -1 });
+    if (opts.limit && opts.limit > 0) query = query.limit(opts.limit);
+    const docs = await query.lean().exec();
+    return docs.map((d) => {
+      let lastPlaceLabel: string | undefined;
+      for (let i = (d.messages?.length ?? 0) - 1; i >= 0; i--) {
+        const m = d.messages[i];
+        if (m.role === 'user') {
+          lastPlaceLabel = m.place?.label;
+          break;
+        }
+      }
+      return {
+        _id: d._id,
+        title: d.title,
+        updatedAt: d.updatedAt,
+        projectId: d.projectId,
+        customerId: d.customerId,
+        lastPlaceLabel,
+      };
+    });
+  }
+
+  /**
+   * Title a fresh session after its first question — only while the title
+   * still has the `defaultTitle()` form, so a user-chosen title survives.
+   */
+  async autoTitle(id: string, firstUserContent: string): Promise<void> {
+    assertSafeCascadeId(id, 'sessionId');
+    const flat = firstUserContent.replace(/\s*[\r\n]+\s*/g, ' ').trim();
+    if (!flat) return;
+    // At most 60 chars including the ellipsis (matches the spec example).
+    const title = flat.length > 60 ? `${flat.slice(0, 59).trimEnd()}…` : flat;
+    await this.chatModel
+      .updateOne({ _id: new Types.ObjectId(id), title: DEFAULT_TITLE_RE }, { $set: { title } })
+      .exec();
+  }
+
+  /**
+   * Remove the turns asked from one project/customer out of the user's dock
+   * sessions (their content must not outlive the entity). Returns the number
+   * of changed sessions.
+   */
+  async removePlaceTurns(kind: 'project' | 'customer', id: string): Promise<number> {
+    assertSafeCascadeId(id, `${kind}Id`);
+    const field = kind === 'project' ? 'projectId' : 'customerId';
+    const oid = new Types.ObjectId(id);
+    const sessions = await this.chatModel
+      .find({
+        [`messages.place.${field}`]: oid,
+        projectId: { $exists: false },
+        customerId: { $exists: false },
+        ideAgent: { $ne: true },
+      })
+      .exec();
+    let changed = 0;
+    for (const session of sessions) {
+      const drop = new Set<number>();
+      for (const turn of turnsOf(session.messages)) {
+        if (turn.place?.[field]?.toString() !== id) continue;
+        for (let i = turn.start; i <= turn.end; i++) drop.add(i);
+      }
+      if (drop.size === 0) continue;
+      session.messages = session.messages.filter((_, i) => !drop.has(i));
+      await session.save();
+      changed++;
+    }
+    return changed;
+  }
+
+  /**
    * Find a session by id. If userId is provided, the session must be owned by
    * that user — otherwise NotFoundException is thrown (same response as
    * "doesn't exist" so we don't leak existence to other users).
@@ -203,6 +298,9 @@ export class ChatService implements OnModuleInit {
       }
       if (input.metrics) {
         payload.metrics = input.metrics;
+      }
+      if (input.place) {
+        payload.place = input.place;
       }
       return payload;
     });
@@ -263,7 +361,12 @@ export class ChatService implements OnModuleInit {
       await this.onWorkspaceDeleted(event.entityId);
       return;
     }
+    if (event.entity === 'customer') {
+      await this.cascadePlaceTurns('customer', event.entityId);
+      return;
+    }
     if (event.entity !== 'project') return;
+    await this.cascadePlaceTurns('project', event.entityId);
     try {
       const removed = await this.removeByProject(event.entityId);
       if (removed > 0) {
@@ -273,6 +376,17 @@ export class ChatService implements OnModuleInit {
       this.logger.warn(
         `Cascade delete failed for project ${event.entityId}: ${errorMessage(err)}`,
       );
+    }
+  }
+
+  private async cascadePlaceTurns(kind: 'project' | 'customer', id: string): Promise<void> {
+    try {
+      const changed = await this.removePlaceTurns(kind, id);
+      if (changed > 0) {
+        this.logger.log(`Removed ${kind} ${id} turns from ${changed} dock session(s)`);
+      }
+    } catch (err: unknown) {
+      this.logger.warn(`Dock turn cascade failed for ${kind} ${id}: ${errorMessage(err)}`);
     }
   }
 

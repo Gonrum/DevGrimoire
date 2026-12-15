@@ -1,6 +1,7 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument, SchemaTypes, Types } from 'mongoose';
 import type { CodeRef } from '../code-refs';
+import type { ChatMessagePlace } from '../chat-place';
 
 export type ChatSessionDocument = HydratedDocument<ChatSession>;
 
@@ -131,6 +132,19 @@ export class ChatMessage {
     default: undefined,
   })
   metrics?: ChatResponseMetrics;
+
+  /** Where the user asked this message from (ChatDock sessions). */
+  @Prop({
+    type: {
+      _id: false,
+      projectId: { type: SchemaTypes.ObjectId, ref: 'Project' },
+      customerId: { type: SchemaTypes.ObjectId, ref: 'Customer' },
+      label: String,
+      page: String,
+    },
+    default: undefined,
+  })
+  place?: ChatMessagePlace;
 }
 
 export const ChatMessageSchema = SchemaFactory.createForClass(ChatMessage);
@@ -179,4 +193,5 @@ ChatSessionSchema.index({ userId: 1, workspaceId: 1, updatedAt: -1 });
 ChatSessionSchema.index({ projectId: 1, updatedAt: -1 });
 ChatSessionSchema.index({ userId: 1, customerId: 1, updatedAt: -1 });
 ChatSessionSchema.index({ customerId: 1, updatedAt: -1 });
+ChatSessionSchema.index({ userId: 1, ideAgent: 1, updatedAt: -1 });
 ChatSessionSchema.index({ archived: 1 });

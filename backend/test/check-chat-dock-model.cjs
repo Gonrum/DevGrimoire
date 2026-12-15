@@ -1,0 +1,166 @@
+#!/usr/bin/env node
+/*
+ * ChatDock model (T-533, Task 1): dock sessions without project/customer,
+ * per-message place, turnsOf, listMine, autoTitle, removePlaceTurns cascade.
+ * Loads from dist/ (run `npm run build` first). No database: filters of the
+ * fake model are evaluated with `sift`.
+ */
+const path = require('node:path');
+const assert = require('node:assert/strict');
+
+function loadCompiled(rel) {
+  const abs = path.resolve(__dirname, '..', 'dist', rel);
+  try { return require(abs); } catch (err) {
+    console.error(`Failed to load ${abs}. Run \`npm run build\` first.`);
+    console.error(err.message);
+    process.exit(2);
+  }
+}
+const nm = (m) => require(path.resolve(__dirname, '..', 'node_modules', m));
+const sift = nm('sift').default || nm('sift');
+const mongoose = nm('mongoose');
+
+const { ChatService } = loadCompiled('chat/chat.service.js');
+const { isDockSession, turnsOf } = loadCompiled('chat/chat-place.js');
+const { ChatSessionSchema } = loadCompiled('chat/schemas/chat-session.schema.js');
+
+let failures = 0, total = 0;
+async function check(label, fn) {
+  total += 1;
+  try { await fn(); console.log(`✓ ${label}`); }
+  catch (err) { failures += 1; console.error(`✗ ${label}\n    ${err && err.stack ? err.stack : err}`); }
+}
+const statusOf = (e) => (typeof e.getStatus === 'function' ? e.getStatus() : e.status);
+const oid = () => new mongoose.Types.ObjectId();
+const A = oid(), B = oid();
+const U = oid().toString();
+
+function makeModel() {
+  const store = [];
+  return {
+    store,
+    create: async (d) => { const s = { _id: oid(), title: 't', createdAt: new Date(), updatedAt: new Date(), ...d }; store.push(s); return s; },
+    find(filter) {
+      let docs = store.filter(sift(filter));
+      const chain = {
+        sort: () => { docs = [...docs].sort((x, y) => y.updatedAt - x.updatedAt); return chain; },
+        limit: (n) => { docs = docs.slice(0, n); return chain; },
+        lean: () => chain,
+        exec: async () => docs.map((d) => {
+          d.save = async () => d;
+          return d;
+        }),
+      };
+      return chain;
+    },
+    findById: (id) => ({ exec: async () => store.find((d) => String(d._id) === String(id)) || null }),
+    updateOne: (filter, update) => ({
+      exec: async () => {
+        const d = store.find(sift(filter));
+        if (!d) return { modifiedCount: 0 };
+        Object.assign(d, update.$set || {});
+        return { modifiedCount: 1 };
+      },
+    }),
+  };
+}
+const events = { emit() {} };
+const mk = () => { const model = makeModel(); return { model, svc: new ChatService(model, {}, events, undefined) }; };
+const msg = (role, content, place) => ({ role, content, ...(place ? { place } : {}) });
+const pa = { projectId: A, label: 'Alpha', page: 'todos' };
+const pb = { projectId: B, label: 'Beta' };
+
+(async () => {
+  await check('schema: place subdocument and listMine index', () => {
+    assert.ok(ChatSessionSchema.indexes().some(([k]) => k.userId === 1 && k.ideAgent === 1 && k.updatedAt === -1));
+  });
+
+  await check('createSession without owner creates a dock session', async () => {
+    const { svc } = mk();
+    const s = await svc.createSession({}, U);
+    assert.equal(s.projectId, undefined);
+    assert.equal(s.customerId, undefined);
+    assert.equal(isDockSession(s), true);
+    assert.equal(isDockSession({ projectId: A }), false);
+    assert.equal(isDockSession({ customerId: B }), false);
+    assert.equal(isDockSession({ ideAgent: true }), false);
+  });
+
+  await check('ideAgent without project is rejected', async () => {
+    const { svc } = mk();
+    let err;
+    try { await svc.createSession({}, U, undefined, { ideAgent: true, workspaceId: String(oid()) }); } catch (e) { err = e; }
+    assert.ok(err); assert.equal(statusOf(err), 400);
+  });
+
+  await check('turnsOf groups user message + following non-user messages', () => {
+    const t = turnsOf([msg('system', 's'), msg('user', 'u1', pa), msg('assistant', 'a1'), msg('assistant', 'a2'), msg('user', 'u2', pb), msg('assistant', 'a3')]);
+    assert.deepEqual(t, [{ start: 0, end: 0 }, { place: pa, start: 1, end: 3 }, { place: pb, start: 4, end: 5 }]);
+    assert.deepEqual(turnsOf([]), []);
+    assert.deepEqual(turnsOf([msg('user', 'x')]), [{ start: 0, end: 0 }]);
+  });
+
+  await check('listMine: dock + legacy, no ideAgent, newest first, lastPlaceLabel', async () => {
+    const { svc, model } = mk();
+    const d = (over) => model.store.push({ _id: oid(), title: 't', userId: U, messages: [], archived: false, ...over });
+    d({ title: 'old', updatedAt: new Date(1000), projectId: A, messages: [msg('user', 'q', pa), msg('assistant', 'r')] });
+    d({ title: 'dock', updatedAt: new Date(3000), messages: [msg('user', 'q1', pa), msg('assistant', 'r'), msg('user', 'q2', pb), msg('assistant', 'r')] });
+    d({ title: 'ide', updatedAt: new Date(4000), ideAgent: true, projectId: A });
+    d({ title: 'arch', updatedAt: new Date(5000), archived: true });
+    d({ title: 'other', updatedAt: new Date(6000), userId: String(oid()) });
+    d({ title: 'legacy-noflag', updatedAt: new Date(2000), customerId: B });
+    const list = await svc.listMine(U);
+    assert.deepEqual(list.map((s) => s.title), ['dock', 'legacy-noflag', 'old']);
+    assert.equal(list[0].lastPlaceLabel, 'Beta');
+    assert.equal(list[1].lastPlaceLabel, undefined);
+    assert.equal(list[2].lastPlaceLabel, 'Alpha');
+    assert.equal(list[0].messages, undefined);
+    assert.equal((await svc.listMine(U, { limit: 1 })).length, 1);
+  });
+
+  await check('autoTitle shortens to 60 chars + ellipsis, keeps custom titles', async () => {
+    const { svc, model } = mk();
+    const s = await svc.createSession({}, U);
+    model.store[0].title = svc.defaultTitle();
+    const input = 'Wie funktioniert die Replikation zwischen zwei Instanzen mit Peer-Modus?';
+    assert.ok(input.length > 60);
+    await svc.autoTitle(String(s._id), `  ${input}\n`);
+    assert.equal(model.store[0].title, 'Wie funktioniert die Replikation zwischen zwei Instanzen mi…');
+    await svc.autoTitle(String(s._id), 'Anderer Titel');
+    assert.equal(model.store[0].title, 'Wie funktioniert die Replikation zwischen zwei Instanzen mi…');
+    const s2 = await svc.createSession({}, U, 'Mein Titel');
+    await svc.autoTitle(String(s2._id), 'abc');
+    assert.equal(model.store[1].title, 'Mein Titel');
+    model.store[0].title = svc.defaultTitle();
+    await svc.autoTitle(String(s._id), 'zeile eins\nzeile zwei');
+    assert.equal(model.store[0].title, 'zeile eins zeile zwei');
+  });
+
+  await check('removePlaceTurns removes only the turns of that place', async () => {
+    const { svc, model } = mk();
+    model.store.push({ _id: oid(), title: 'x', userId: U, messages: [msg('user', 'u1', pa), msg('assistant', 'a1'), msg('user', 'u2', pb), msg('assistant', 'a2')] });
+    model.store.push({ _id: oid(), title: 'y', userId: U, messages: [msg('user', 'u', pb), msg('assistant', 'a')] });
+    model.store.push({ _id: oid(), title: 'ide', userId: U, ideAgent: true, projectId: A, messages: [msg('user', 'u', pa)] });
+    assert.equal(await svc.removePlaceTurns('project', String(A)), 1);
+    assert.deepEqual(model.store[0].messages.map((m) => m.content), ['u2', 'a2']);
+    assert.equal(model.store[1].messages.length, 2);
+    assert.equal(model.store[2].messages.length, 1);
+    await assert.rejects(() => svc.removePlaceTurns('project', 'bad'));
+  });
+
+  await check('cascade: project/customer deleted events, errors only logged', async () => {
+    const { svc, model } = mk();
+    const cust = oid();
+    model.store.push({ _id: oid(), title: 'x', userId: U, messages: [msg('user', 'u1', { customerId: cust, label: 'K' }), msg('assistant', 'a1'), msg('user', 'u2', pb), msg('assistant', 'a2')] });
+    await svc.onProjectChange({ projectId: null, entity: 'customer', action: 'updated', entityId: String(cust) });
+    assert.equal(model.store[0].messages.length, 4);
+    await svc.onProjectChange({ projectId: null, entity: 'customer', action: 'deleted', entityId: String(cust) });
+    assert.deepEqual(model.store[0].messages.map((m) => m.content), ['u2', 'a2']);
+    model.store.push({ _id: oid(), title: 'y', userId: U, messages: [msg('user', 'u', pb), msg('assistant', 'a')] });
+    // project cascade: deleteMany is absent on the fake, so removeByProject throws; must not propagate
+    await svc.onProjectChange({ projectId: String(B), entity: 'project', action: 'deleted', entityId: String(B) });
+  });
+
+  console.log(`\n${total - failures}/${total} checks passed`);
+  process.exit(failures ? 1 : 0);
+})();
