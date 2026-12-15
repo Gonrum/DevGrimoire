@@ -117,6 +117,9 @@ export class ChatTurnLocks {
       reply = await this.run('acquire', [key, token, this.opts.ttlMs]);
     } catch (err: unknown) {
       this.logger.warn(`Chat turn lock unavailable for session ${sessionId}, running unlocked: ${errorMessage(err)}`);
+      // A timed-out SET may still land later and would leave an ownerless lock
+      // (409 for up to the TTL): queue a release with the same token.
+      this.run('release', [key, token]).catch(() => { /* expires after its TTL */ });
       return { release: () => Promise.resolve() };
     }
     if (reply !== 'OK') return null;
