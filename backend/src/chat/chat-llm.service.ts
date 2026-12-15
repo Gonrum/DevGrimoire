@@ -89,6 +89,7 @@ const DEFAULT_TOOLS_ALLOWLIST = [
   'contact_get',
   'customer_project_list',
   'project_customer_links',
+  'project_list',
   // Stacks (read + write; stack_delete stays permanently blocked)
   'stack_list',
   'stack_get',

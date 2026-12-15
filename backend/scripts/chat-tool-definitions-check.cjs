@@ -69,6 +69,12 @@ for (const name of CUSTOMER_CONTEXT_READ) {
   assert.ok(offeredNames.has(name), `getToolsForLlm bietet ${name} nicht an`);
 }
 
+// --- 3b) project_list (T-533): offered, in project_read, read access ---------
+assert.ok(TOOL_DEFINITIONS.project_list, 'TOOL_DEFINITIONS fehlt project_list');
+assert.ok(offeredNames.has('project_list'), 'getToolsForLlm bietet project_list nicht an');
+assert.ok(TOOL_GROUPS.project_read.includes('project_list'), 'project_list nicht in project_read');
+assert.strictEqual(require('../dist/common/permission-gate').toolAccessClass('project_list'), 'read', 'project_list ist kein Lese-Tool');
+
 // --- 4) Definition und Schlüssel müssen denselben Namen tragen -------------
 // Ein Copy-Paste-Fehler hier würde dem LLM einen Namen anbieten, den dispatch()
 // nie erreicht.

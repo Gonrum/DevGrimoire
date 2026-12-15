@@ -33,6 +33,8 @@ import { ReleasesService } from '../releases/releases.service';
 import { SoulsService } from '../souls/souls.service';
 import { CommitsService } from '../commits/commits.service';
 import { CustomersService } from '../customers/customers.service';
+import { MAX_TOOL_RESULT_CHARS } from './tool-result-limit';
+import { ProjectsService } from '../projects/projects.service';
 import { ContactsService } from '../contacts/contacts.service';
 import { QuestionsService } from '../questions/questions.service';
 import { StacksService } from '../stacks/stacks.service';
@@ -136,6 +138,7 @@ export const TOOL_GROUPS: Record<
     'snippet_save', 'snippet_update',
   ],
   project_read: [
+    'project_list',
     'session_get',
     'schema_list', 'schema_get',
     'dependency_list', 'feature_list',
@@ -1404,6 +1407,17 @@ export const TOOL_DEFINITIONS: Record<string, ToolDefinition> = {
       required: ['customerId'],
     },
   },
+  project_list: {
+    name: 'project_list',
+    description:
+      'Listet die Projekte, die der aktuelle Nutzer sehen darf (id, name, Kurzbeschreibung). Funktioniert auch in einem Chat ohne Projekt. Standardmäßig ohne archivierte Projekte.',
+    parameters: {
+      type: 'object',
+      properties: {
+        includeArchived: { type: 'boolean', description: 'Auch archivierte (inaktive) Projekte listen (Default false)' },
+      },
+    },
+  },
   project_customer_links: {
     name: 'project_customer_links',
     description:
@@ -1609,6 +1623,7 @@ export class ChatToolsService {
     private readonly stacksService: StacksService,
     private readonly researchControl: ResearchControlService,
     private readonly workspaceAgentTools: WorkspaceAgentTools,
+    private readonly projects: ProjectsService,
   ) {}
 
   /**
@@ -3061,6 +3076,33 @@ export class ChatToolsService {
               status: l.status,
               role: l.role,
             })),
+          };
+        }
+        case 'project_list': {
+          // Actor scoping happens inside ProjectsService.findAll (RequestContext).
+          const all = await this.projects.findAll(optionalBoolean(args, 'includeArchived') ? undefined : true);
+          const items: Array<Record<string, unknown>> = all.map((p) => ({
+            id: p._id.toString(),
+            name: p.name,
+            description: (p.description ?? '').slice(0, 200),
+            status: p.active === false ? 'archived' : 'active',
+            ...(p.tags && p.tags.length > 0 ? { tags: p.tags.slice(0, 10) } : {}),
+          }));
+          // Keep the JSON under the tool-result limit (leave room for the wrapper).
+          const budget = MAX_TOOL_RESULT_CHARS - 200;
+          const shown: Array<Record<string, unknown>> = [];
+          let used = 2;
+          for (const it of items) {
+            const len = JSON.stringify(it).length + 1;
+            if (used + len > budget) break;
+            shown.push(it);
+            used += len;
+          }
+          return {
+            success: true,
+            result: shown.length < items.length
+              ? { projects: shown, truncated: true, shown: shown.length, total: items.length }
+              : shown,
           };
         }
         case 'project_customer_links': {

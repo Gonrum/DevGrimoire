@@ -38,6 +38,7 @@ import { CustomersModule } from '../customers/customers.module';
 import { ContactsModule } from '../contacts/contacts.module';
 import { QuestionsModule } from '../questions/questions.module';
 import { StacksModule } from '../stacks/stacks.module';
+import { ProjectsModule } from '../projects/projects.module';
 import { AgentRolesModule } from '../agent-roles/agent-roles.module';
 import { BalancerModule } from '../balancer/balancer.module';
 
@@ -78,6 +79,7 @@ import { BalancerModule } from '../balancer/balancer.module';
     QuestionsModule,
     AgentRolesModule,
     StacksModule,
+    ProjectsModule,
   ],
   controllers: [ChatController, ChatActivityController],
   providers: [
