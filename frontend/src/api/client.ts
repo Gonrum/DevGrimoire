@@ -9,6 +9,7 @@ import {
 } from './http-boundary';
 import type { ResearchDepth, ResearchStatus } from '../lib/research';
 import type { ChatCodeRef } from '../ide/code-refs';
+import type { ChatPlaceInput } from '../lib/chat-place';
 const BASE_URL = '/api';
 
 let getAccessToken: (() => string | null) | null = null;
@@ -3860,8 +3861,10 @@ export const api = {
       return request<ChatSessionSummary[]>(`/chat/sessions?${params}`);
     },
     getSession: (id: string) => request<ChatSession>(`/chat/sessions/${id}`),
+    /** The user's dock sessions (dock + legacy, no IDE sessions), newest first. */
+    listMine: () => request<ChatMineSession[]>('/chat/sessions?mine=1'),
     createSession: (
-      owner: { projectId?: string; customerId?: string },
+      owner: { projectId?: string; customerId?: string } = {},
       title?: string,
       binding?: { workspaceId: string; ideAgent: true },
     ) =>
@@ -3876,17 +3879,18 @@ export const api = {
       }),
     deleteSession: (id: string) =>
       request<void>(`/chat/sessions/${id}`, { method: 'DELETE' }),
-    prepareMessage: (sessionId: string, content: string, attachmentIds?: string[], workspaceId?: string | null, briefingMode?: boolean) =>
+    prepareMessage: (sessionId: string, content: string, attachmentIds?: string[], workspaceId?: string | null, briefingMode?: boolean, place?: ChatPlaceInput) =>
       request<ChatPreparedPrompt>(`/chat/sessions/${sessionId}/prepare`, {
         method: 'POST',
-        body: JSON.stringify({ content, attachmentIds, workspaceId: workspaceId ?? undefined, briefingMode: briefingMode ?? undefined }),
+        body: JSON.stringify({ content, attachmentIds, workspaceId: workspaceId ?? undefined, briefingMode: briefingMode ?? undefined, place }),
       }),
-    uploadAttachment: async (sessionId: string, file: File): Promise<ChatAttachmentUploadResult> => {
+    uploadAttachment: async (sessionId: string, file: File, place?: ChatPlaceInput): Promise<ChatAttachmentUploadResult> => {
       const headers: Record<string, string> = {};
       const token = getAccessToken?.();
       if (token) headers['Authorization'] = `Bearer ${token}`;
       const form = new FormData();
       form.append('file', file);
+      if (place) form.append('place', JSON.stringify(place));
       const res = await fetch(`${BASE_URL}/chat/sessions/${sessionId}/attachments`, {
         method: 'POST',
         headers,
@@ -3917,6 +3921,7 @@ export const api = {
       briefingMode?: boolean,
       agentRoleId?: string,
       codeRefs?: ChatCodeRef[],
+      place?: ChatPlaceInput,
     ): Promise<void> => {
       const res = await postChatStream(
         `/chat/sessions/${sessionId}/message`,
@@ -3927,6 +3932,7 @@ export const api = {
           briefingMode: briefingMode ?? undefined,
           agentRoleId: agentRoleId || undefined,
           codeRefs: codeRefs && codeRefs.length > 0 ? codeRefs : undefined,
+          place,
         },
         signal,
       );
@@ -4412,6 +4418,8 @@ export interface ChatMessage {
   attachments?: ChatAttachmentRef[];
   /** Code attached to a user message in an IDE agent session. */
   codeRefs?: ChatCodeRef[];
+  /** Where the user was when asking (dock sessions). */
+  place?: { projectId?: string; customerId?: string; label?: string; page?: string };
   metrics?: ChatResponseMetrics;
 }
 
@@ -4431,6 +4439,16 @@ export interface ChatSession {
 }
 
 /** A session as listed without its messages (IDE agent history). */
+/** One entry of `chat.listMine()`. */
+export interface ChatMineSession {
+  _id: string;
+  title: string;
+  updatedAt?: string;
+  projectId?: string;
+  customerId?: string;
+  lastPlaceLabel?: string;
+}
+
 export type ChatSessionSummary = Omit<ChatSession, 'messages'>;
 
 export interface ChatPreparedTool {
@@ -4468,6 +4486,7 @@ export interface ChatPersistInput {
   browserEndpointUrl?: string;
   browserModel?: string;
   browserAborted?: boolean;
+  place?: ChatPlaceInput;
 }
 
 export interface ChatActivityToolUse {
@@ -4523,6 +4542,7 @@ export interface ChatExecuteToolInput {
   name: string;
   projectId?: string;
   arguments?: Record<string, unknown>;
+  place?: ChatPlaceInput;
 }
 
 export interface ChatToolExecutionResult {

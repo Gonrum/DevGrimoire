@@ -1988,6 +1988,9 @@
     "apiKeyOAuthFixedHint": "The scope of an OAuth connection was set at consent and cannot be edited. Revoke and reconnect to change it."
   },
   "chat": {
+    "openNotFound": "Entry not found or no access.",
+    "openLoading": "Opening entry …",
+    "openBack": "Back",
     "open": "Open chat",
     "title": "Project chat",
     "project": "Project",

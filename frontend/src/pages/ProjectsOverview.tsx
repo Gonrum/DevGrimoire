@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { routeForEntity } from '../lib/entity-links';
 import { Link, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { api, Project, Customer, ProjectRelatedHit } from '../api/client';
@@ -56,27 +57,10 @@ const readStoredSearchMode = (): SearchMode => {
   return window.localStorage.getItem(SEARCH_MODE_KEY) === 'semantic' ? 'semantic' : 'substring';
 };
 
-// Die Werte müssen `Tab` aus `components/projects/tabs.ts` treffen — ein
-// unbekannter `?tab=`-Wert öffnete früher eine leere Projektseite und landet
-// seit M-52 auf "Übersicht". Zwei Einträge lagen daneben: `manuals` (heisst
-// `manual`) und `attachments` (heisst `files`); beide Suchtreffer-Links waren
-// damit tot.
-const ENTITY_ROUTES: Record<string, (projectId: string, id: string) => string> = {
-  todo: (_p, id) => `/todos/${id}`,
-  knowledge: (p) => `/projects/${p}?tab=knowledge`,
-  manual: (p) => `/projects/${p}?tab=manual`,
-  changelog: (p) => `/projects/${p}?tab=changelog`,
-  session: (p) => `/projects/${p}?tab=sessions`,
-  snippet: (p) => `/projects/${p}?tab=snippets`,
-  research: (p) => `/projects/${p}?tab=research`,
-  attachment: (p) => `/projects/${p}?tab=files`,
-  schema: (p) => `/projects/${p}?tab=schemas`,
-};
-
-const routeForRelated = (hit: ProjectRelatedHit): string => {
-  const fn = ENTITY_ROUTES[hit.entity];
-  return fn ? fn(hit.projectId, hit.id) : `/projects/${hit.projectId}`;
-};
+// Tab values must match `Tab` in `components/projects/tabs.ts`; the mapping
+// lives in `lib/entity-links.ts` (shared with the chat's /open links).
+const routeForRelated = (hit: ProjectRelatedHit): string =>
+  routeForEntity(hit.entity, { id: hit.id, projectId: hit.projectId }) ?? `/projects/${hit.projectId}`;
 
 export default function ProjectsOverview() {
   const { t, i18n } = useTranslation();

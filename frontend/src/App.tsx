@@ -38,6 +38,7 @@ import Docs from './pages/Docs';
 import Settings from './pages/Settings';
 import Login from './pages/Login';
 import OAuthConsent from './pages/OAuthConsent';
+import OpenEntityPage from './pages/OpenEntityPage';
 import Profile from './pages/Profile';
 import NotificationBell from './components/NotificationBell';
 import ConnectionStatus from './components/ConnectionStatus';
@@ -479,6 +480,7 @@ function AppShell() {
           <Route path="/workflows" element={<WorkflowsListPage />} />
           <Route path="/workflows/:id" element={<WorkflowEditorPage />} />
           <Route path="/projects/:id/settings" element={<ProjectSettings />} />
+          <Route path="/open/:entity/:id" element={<OpenEntityPage />} />
           <Route path="/oauth/consent" element={<OAuthConsent />} />
           <Route path="/profile" element={<Profile />} />
           <Route path="/docs" element={<Docs />} />

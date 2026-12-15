@@ -1988,6 +1988,9 @@
     "apiKeyOAuthFixedHint": "Der Umfang einer OAuth-Verbindung wurde bei der Freigabe festgelegt und lässt sich nicht bearbeiten. Zum Ändern widerrufen und neu verbinden."
   },
   "chat": {
+    "openNotFound": "Eintrag nicht gefunden oder kein Zugriff.",
+    "openLoading": "Öffne Eintrag …",
+    "openBack": "Zurück",
     "open": "Chat öffnen",
     "title": "Projekt-Chat",
     "project": "Projekt",
