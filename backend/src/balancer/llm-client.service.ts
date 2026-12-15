@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { LlmProviderKind, TokenUsage, parseUsage } from './balancer.types';
 import { isRecord } from '../common/narrow';
-import { LlmConfigError, LlmHttpError } from './llm-errors';
+import { LlmConfigError, LlmHttpError, readStreamError } from './llm-errors';
 import {
   parseJsonRecord,
   readAnthropicStreamEvent,
@@ -287,9 +287,13 @@ export class LlmClient {
           o.onActivity?.();
           const data = trimmed.slice(5).trim();
           if (!data || data === '[DONE]') continue;
+          const chunk = parseJsonRecord(data);
+          // An error inside the HTTP-200 stream ends the turn as an error (T-562).
+          const streamError = readStreamError(chunk, 'OpenAI-protocol');
+          if (streamError) throw streamError;
           // `undefined` deckt beides ab, was vorher der try/catch abfing: nicht
           // parsebarer Chunk und Chunk ohne `choices`.
-          const choice = readOpenAiChoiceDelta(parseJsonRecord(data));
+          const choice = readOpenAiChoiceDelta(chunk);
           if (!choice) continue;
           if (o.includeReasoning && choice.reasoning) {
             yield { type: 'reasoning', delta: choice.reasoning };
@@ -524,9 +528,13 @@ export class LlmClient {
           o.onActivity?.();
           const data = trimmed.slice(5).trim();
           if (!data) continue;
+          const chunk = parseJsonRecord(data);
+          // `event: error` (overloaded_error …) arrives inside the HTTP-200 stream (T-562).
+          const streamError = readStreamError(chunk, 'Anthropic');
+          if (streamError) throw streamError;
           // Ein nicht parsebarer Chunk ergibt `{}` und fällt damit in den
           // default-Zweig — dasselbe Ergebnis wie der vorherige try/catch.
-          const ev = readAnthropicStreamEvent(parseJsonRecord(data));
+          const ev = readAnthropicStreamEvent(chunk);
           switch (ev.type) {
             case 'content_block_start': {
               if (typeof ev.index === 'number' && ev.blockType === 'tool_use') {
@@ -690,7 +698,11 @@ export class LlmClient {
     }
     yield* this.parseSseStream(res.body, (data) => {
       if (data === '[DONE]') return null;
-      return readOpenAiChoiceDelta(parseJsonRecord(data))?.content ?? '';
+      const chunk = parseJsonRecord(data);
+      // An error inside the HTTP-200 stream ends the turn as an error (T-562).
+      const streamError = readStreamError(chunk, 'OpenAI-protocol');
+      if (streamError) throw streamError;
+      return readOpenAiChoiceDelta(chunk)?.content ?? '';
     }, o.onActivity);
   }
 
@@ -766,7 +778,11 @@ export class LlmClient {
     }
 
     yield* this.parseSseStream(res.body, (data) => {
-      const ev = readAnthropicStreamEvent(parseJsonRecord(data));
+      const chunk = parseJsonRecord(data);
+      // `event: error` (overloaded_error …) arrives inside the HTTP-200 stream (T-562).
+      const streamError = readStreamError(chunk, 'Anthropic');
+      if (streamError) throw streamError;
+      const ev = readAnthropicStreamEvent(chunk);
       if (ev.type === 'content_block_delta' && ev.deltaType === 'text_delta') {
         return ev.text ?? '';
       }

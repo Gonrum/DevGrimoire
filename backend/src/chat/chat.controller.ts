@@ -1250,12 +1250,13 @@ export class ChatController {
           startIter: 0,
           maxIter: opts.toolsMaxIterations,
           onEndpointSelected,
+          // Collected here, not from the result: a throwing loop keeps its streamed text (T-562).
+          onContent: (delta) => { fullResponse += delta; },
           confirmWrites: true,
           agent,
           actor,
           dock: turn.dock,
         });
-        fullResponse += loop.fullResponse;
         if (loop.firstTokenMs !== null && firstTokenMs === null) firstTokenMs = loop.firstTokenMs;
         pendingDone = loop.pendingDone;
         pendingDoneReason = loop.pendingDoneReason;
@@ -1326,7 +1327,11 @@ export class ChatController {
 
     // IDE agent turns are stored even without text: their tool calls (and command output) are the answer.
     const keepToolOnlyTurn = agentWorkspaceId !== undefined && persistedToolCalls.length > 0;
-    if (!errored && (fullResponse.trim() || keepToolOnlyTurn)) {
+    // A turn that failed after streaming text (or running tools) keeps that
+    // part, like a stopped turn; the client shows the error next to it (T-562).
+    // A turn that failed before any output stores nothing, so resending the
+    // question retries it (T-559).
+    if (fullResponse.trim() || keepToolOnlyTurn) {
       try {
         await this.chatService.appendMessage(id, {
           role: 'assistant',
@@ -1511,13 +1516,14 @@ export class ChatController {
         startIter: pending.iter,
         maxIter: pending.maxIter,
         onEndpointSelected,
+        // Collected here, not from the result: a throwing loop keeps its streamed text (T-562).
+        onContent: (delta) => { fullResponse += delta; },
         confirmWrites: true,
         initialQueue: pending.queue,
         agent: pending.agent,
         actor,
         dock: pending.dock,
       });
-      fullResponse += loop.fullResponse;
       if (loop.firstTokenMs !== null && firstTokenMs === null) firstTokenMs = loop.firstTokenMs;
       pendingDone = loop.pendingDone;
       pendingDoneReason = loop.pendingDoneReason;
@@ -1563,7 +1569,8 @@ export class ChatController {
     }
 
     const keepToolOnlyTurn = pending.agent !== undefined && pending.persisted.length > 0;
-    if (!errored && (fullResponse.trim() || keepToolOnlyTurn)) {
+    // Partial output of a failed turn is kept, as in `sendMessage` (T-562).
+    if (fullResponse.trim() || keepToolOnlyTurn) {
       try {
         await this.chatService.appendMessage(id, {
           role: 'assistant',
@@ -1632,6 +1639,8 @@ export class ChatController {
     startIter: number;
     maxIter: number;
     onEndpointSelected: (e: { provider: string; url: string; model: string }) => void;
+    /** Every streamed content delta, also of a turn that later throws (T-562). */
+    onContent?: (delta: string) => void;
     /** Vor der Bestätigung anhalten, statt schreibende Tools auszuführen. */
     confirmWrites: boolean;
     /**
@@ -1679,6 +1688,7 @@ export class ChatController {
             if (firstTokenMs === null) firstTokenMs = Date.now();
             iterContent += event.delta;
             fullResponse += event.delta;
+            p.onContent?.(event.delta);
             p.send({ type: 'token', content: event.delta });
           } else if (event.type === 'tool_call') {
             pendingToolCalls.push(event);

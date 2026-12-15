@@ -73,6 +73,27 @@ interface StreamingState {
   browserFirstTokenMs?: number;
 }
 
+/** The streamed turn as an assistant message (after `done`, or the part before an error). */
+function streamedAssistantMessage(s: StreamingState): ChatMessage {
+  const toolCallRecords: ChatToolCallRecord[] | undefined = s.toolCalls.length > 0
+    ? s.toolCalls.map((tc) => ({
+        id: tc.id,
+        name: tc.name,
+        arguments: tc.arguments,
+        success: tc.success ?? false,
+        error: tc.success === false ? tc.summary : undefined,
+      }))
+    : undefined;
+  return {
+    role: 'assistant',
+    content: s.content,
+    timestamp: new Date().toISOString(),
+    contextUsed: s.contextRefs.length > 0 ? s.contextRefs : undefined,
+    toolCalls: toolCallRecords,
+    metrics: s.metrics,
+  };
+}
+
 interface PendingAttachment {
   /** Stable local id while the upload is in flight. */
   tempId: string;
@@ -788,23 +809,7 @@ export default function ChatDock() {
         onDone: () => {
           setStreaming((s) => {
             if (!s) return null;
-            const toolCallRecords: ChatToolCallRecord[] | undefined = s.toolCalls.length > 0
-              ? s.toolCalls.map((tc) => ({
-                  id: tc.id,
-                  name: tc.name,
-                  arguments: tc.arguments,
-                  success: tc.success ?? false,
-                  error: tc.success === false ? tc.summary : undefined,
-                }))
-              : undefined;
-            const assistantMsg: ChatMessage = {
-              role: 'assistant',
-              content: s.content,
-              timestamp: new Date().toISOString(),
-              contextUsed: s.contextRefs.length > 0 ? s.contextRefs : undefined,
-              toolCalls: toolCallRecords,
-              metrics: s.metrics,
-            };
+            const assistantMsg = streamedAssistantMessage(s);
             setSession((prev) => prev ? { ...prev, messages: [...prev.messages, assistantMsg] } : prev);
             return null;
           });
@@ -812,7 +817,15 @@ export default function ChatDock() {
         onError: (message) => {
           setError(message);
           setRetryDraft(content);
-          setStreaming(null);
+          // Text streamed before the error stays visible (the server stores it
+          // too); the error shows in the banner next to it (T-562).
+          setStreaming((s) => {
+            if (s && s.content.trim()) {
+              const assistantMsg = streamedAssistantMessage(s);
+              setSession((prev) => prev ? { ...prev, messages: [...prev.messages, assistantMsg] } : prev);
+            }
+            return null;
+          });
         },
     }),
     [confirmToolCall],

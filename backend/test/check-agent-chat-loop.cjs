@@ -843,6 +843,42 @@ async function main() {
     assert.match(stored.arguments, /…\[truncated \d+ bytes\]$/);
   });
 
+  await check('T-562: provider error after streamed text -> error event, partial text (and tools) stored', async () => {
+    const failing = async function* () {
+      yield { type: 'content', delta: 'Die halbe ' };
+      yield { type: 'content', delta: 'Antwort' };
+      throw new Error('Anthropic stream error (overloaded_error): Overloaded');
+    };
+    const env = makeEnv({ agentMode: 'direct', rounds: [round(tc('r1', 'ws_tree', {})), failing] });
+    const res = await send(env);
+    const errors = ofType(res, 'error');
+    assert.equal(errors.length, 1, JSON.stringify(res.events));
+    assert.match(errors[0].message, /overloaded_error/);
+    assert.equal(ofType(res, 'done').length, 0, 'no done after an error');
+    assert.equal(ofType(res, 'token').map((e) => e.content).join(''), 'Die halbe Antwort');
+    const stored = env.appended.filter((m) => m.role === 'assistant');
+    assert.equal(stored.length, 1, 'the partial turn is stored');
+    assert.equal(stored[0].content, 'Die halbe Antwort');
+    assert.deepEqual(stored[0].toolCalls.map((t) => t.id), ['r1']);
+  });
+
+  await check('T-562: provider error before any output (non-IDE) -> error event, nothing stored', async () => {
+    const failing = async function* () { yield* []; throw new Error('OpenAI-protocol stream error: Model unloaded'); };
+    const env = makeEnv({ ide: false, rounds: [failing] });
+    const res = await send(env);
+    assert.equal(ofType(res, 'error').length, 1, JSON.stringify(res.events));
+    assert.match(ofType(res, 'error')[0].message, /Model unloaded/);
+    assert.equal(env.appended.filter((m) => m.role === 'assistant').length, 0, 'a resend retries the turn (T-559)');
+  });
+
+  await check('T-562: empty answer without error -> done, no error, nothing stored', async () => {
+    const env = makeEnv({ ide: false, rounds: [[{ type: 'finish', reason: 'stop' }]] });
+    const res = await send(env);
+    assert.equal(ofType(res, 'error').length, 0, JSON.stringify(res.events));
+    assert.equal(ofType(res, 'done').length, 1);
+    assert.equal(env.appended.filter((m) => m.role === 'assistant').length, 0);
+  });
+
   await check('I1: ws_read of a 50 KB file in the loop -> valid JSON, no generic cut marker', async () => {
     const env = makeEnv({ agentMode: 'direct', rounds: [round(tc('r1', 'ws_read', { path: 'big.txt' }))] });
     const lines = Array.from({ length: 2000 }, (_, i) => `line ${String(i + 1).padStart(5, '0')} ${'abcdefghij'.repeat(2)}`);
