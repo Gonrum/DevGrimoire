@@ -28,6 +28,7 @@ import {
   type WorkspaceAgentToolSet,
 } from '../api/client';
 import { AgentToolSetsField } from '../components/AgentToolSetsField';
+import { ChatSessionList } from '../components/chat/ChatSessionList';
 import { MessageBubble, StreamingActivity } from '../components/ChatDock';
 import Markdown from '../components/Markdown';
 import { useToast } from '../components/Toast';
@@ -386,11 +387,9 @@ function AgentSessionList({
   onOpen: (id: string) => void;
   onDelete: (id: string) => Promise<void>;
 }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const { showError } = useToast();
   const [sessions, setSessions] = useState<ChatSessionSummary[] | null>(null);
-  const [armed, setArmed] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -407,78 +406,24 @@ function AgentSessionList({
     };
   }, [projectId, workspaceId, showError]);
 
-  const remove = (id: string): void => {
-    if (deleting) return;
-    setDeleting(id);
-    onDelete(id).then(
-      () => {
-        setDeleting(null);
-        setArmed(null);
-        setSessions((prev) => prev?.filter((s) => s._id !== id) ?? prev);
-      },
-      (err: unknown) => {
-        setDeleting(null);
-        showError(errorMessage(err));
-      },
-    );
-  };
-
-  const formatDate = (iso: string): string =>
-    new Date(iso).toLocaleString(i18n.language, { dateStyle: 'short', timeStyle: 'short' });
-
   return (
-    <div className="max-h-64 overflow-y-auto border-b border-gray-700 bg-gray-900/60 text-xs">
-      {sessions === null && <div className="px-2 py-1.5"><LoadingText text={t('ide.loading')} /></div>}
-      {sessions?.length === 0 && <p className="px-2 py-1.5 text-gray-500">{t('ide.agent.sessionsEmpty')}</p>}
-      <ul>
-        {sessions?.map((s) => {
-          const active = s._id === currentId;
-          return (
-            <li key={s._id} className={`group flex items-center gap-1 px-2 py-1 ${active ? 'bg-gray-700/60' : 'hover:bg-gray-800'}`}>
-              <button
-                type="button"
-                className="min-w-0 flex-1 text-left"
-                aria-current={active ? 'true' : undefined}
-                onClick={() => onOpen(s._id)}
-              >
-                <span className={`block truncate ${active ? 'text-gray-100' : 'text-gray-300'}`}>{s.title || t('ide.agent.sessionUntitled')}</span>
-                <span className="block text-[10px] text-gray-500">{formatDate(s.updatedAt)}</span>
-              </button>
-              {armed === s._id ? (
-                <>
-                  <button
-                    type="button"
-                    disabled={deleting !== null}
-                    className="rounded-sm bg-red-700 px-1.5 py-0.5 text-[10px] text-white hover:bg-red-600 disabled:opacity-50"
-                    onClick={() => remove(s._id)}
-                  >
-                    {deleting === s._id ? <Loader2 size={10} className="animate-spin" /> : t('ide.agent.sessionDeleteConfirm')}
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={t('ide.close')}
-                    className="rounded-sm p-0.5 text-gray-400 hover:text-gray-200"
-                    onClick={() => setArmed(null)}
-                  >
-                    <X size={12} />
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  title={t('ide.agent.sessionDelete')}
-                  aria-label={t('ide.agent.sessionDelete')}
-                  className="rounded-sm p-0.5 text-gray-500 opacity-0 hover:text-red-400 focus:opacity-100 group-hover:opacity-100"
-                  onClick={() => setArmed(s._id)}
-                >
-                  <Trash2 size={12} />
-                </button>
-              )}
-            </li>
-          );
-        })}
-      </ul>
-    </div>
+    <ChatSessionList
+      sessions={sessions}
+      activeId={currentId}
+      onOpen={onOpen}
+      onDelete={async (id) => {
+        await onDelete(id);
+        setSessions((prev) => prev?.filter((s) => s._id !== id) ?? prev);
+      }}
+      labels={{
+        loading: t('ide.loading'),
+        empty: t('ide.agent.sessionsEmpty'),
+        untitled: t('ide.agent.sessionUntitled'),
+        delete: t('ide.agent.sessionDelete'),
+        deleteConfirm: t('ide.agent.sessionDeleteConfirm'),
+        cancel: t('ide.close'),
+      }}
+    />
   );
 }
 

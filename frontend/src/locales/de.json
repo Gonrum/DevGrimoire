@@ -1994,16 +1994,7 @@
     "open": "Chat öffnen",
     "title": "Projekt-Chat",
     "project": "Projekt",
-    "session": "Session",
-    "workspace": "Werkstatt",
-    "workspaceNone": "(keine — kein Workspace-Kontext)",
-    "workspaceHint": "Wenn ausgewählt, wird Name + Pfad + Repo als Kontext-Zeile in jede deiner Nachrichten injiziert.",
-    "selectProject": "— Projekt wählen —",
-    "noSessions": "— keine Session —",
-    "newSession": "Neue Session",
     "startPrompt": "Stelle eine Frage zum Projekt.",
-    "selectProjectFirst": "Wähle zuerst ein Projekt.",
-    "selectOrCreateSession": "Erstelle oder wähle eine Session",
     "inputPlaceholder": "Frage stellen... (Enter = senden, Shift+Enter = Zeile)",
     "inputHint": "Enter zum Senden · Shift+Enter = Zeilenumbruch · ESC = schließen",
     "send": "Senden",
@@ -2043,7 +2034,8 @@
       "toggle": "Briefing-Modus umschalten",
       "tooltipOff": "Briefing-Modus starten — Agent fragt nach Anforderungen",
       "tooltipOn": "Briefing-Modus aktiv (klicken zum Beenden)",
-      "banner": "Briefing-Modus aktiv — beschreibe deine Feature-Idee, der Agent stellt Klärungsfragen und kann am Ende einen Milestone anlegen."
+      "banner": "Briefing-Modus aktiv — beschreibe deine Feature-Idee, der Agent stellt Klärungsfragen und kann am Ende einen Milestone anlegen.",
+      "needsProject": "Briefing braucht ein Projekt — öffne ein Projekt, um den Briefing-Modus zu nutzen."
     },
     "toolConfirm": {
       "title": "Aktion bestätigen",
@@ -2062,7 +2054,20 @@
       "confirm": "Bestätigen & ausführen",
       "cancel": "Abbrechen",
       "rejectedResult": "Vom Nutzer abgelehnt — nicht ausgeführt."
-    }
+    },
+    "contextLine": "Kontext: {{place}}",
+    "contextNone": "Kontext: kein Projekt",
+    "history": "Verlauf",
+    "newConversation": "Neues Gespräch",
+    "attachNeedsProject": "Anhänge gibt es nur in einem Projekt — öffne ein Projekt, um Dateien anzuhängen.",
+    "attachmentsDropped": "Ort gewechselt — offene Anhänge wurden verworfen, sie gehören zum vorigen Projekt.",
+    "placeLabel": "{{label}} · {{page}}",
+    "placeNone": "kein Projekt",
+    "placeHint": "Ort, an dem die Frage gestellt wurde",
+    "customer": "Kunde",
+    "historyEmpty": "Noch keine Gespräche.",
+    "untitled": "Ohne Titel",
+    "deleteConfirm": "Löschen?"
   },
   "chatLog": {
     "title": "Chat-Aktivität",

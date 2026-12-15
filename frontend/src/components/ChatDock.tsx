@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Link, matchPath, useLocation } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Sparkles } from 'lucide-react';
+import type { TFunction } from 'i18next';
+import { History, MessageSquarePlus, Sparkles } from 'lucide-react';
 import {
   ChatAttachmentRef,
   ChatContextRef,
   ChatMessage,
+  ChatMineSession,
   ChatResponseMetrics,
   ChatSession,
   ChatStreamHandlers,
   ChatToolCallRecord,
+  Customer,
   Project,
   UserLlmConfig,
-  Workspace,
   api,
 } from '../api/client';
 import { streamBrowserLlm, BrowserLlmMessage } from '../api/browserLlmClient';
@@ -20,9 +22,12 @@ import ToolConfirmDialog from './ToolConfirmDialog';
 import { errorMessage, isRecord, optionOr } from '../lib/narrow';
 import Markdown from './Markdown';
 import Button from './ui/Button';
+import { ChatSessionList } from './chat/ChatSessionList';
+import { placeFromLocation, type ChatPlaceInput } from '../lib/chat-place';
+import { isLinkable } from '../lib/entity-links';
 
-const LAST_SESSION_KEY_PREFIX = 'devgrimoire_chat_last_session:';
-const LAST_WORKSPACE_KEY_PREFIX = 'devgrimoire_chat_last_workspace:';
+/** The user's last dock conversation (one per user, not per project). */
+const LAST_DOCK_SESSION_KEY = 'chat.lastDockSession';
 const DOCK_WIDTH_KEY = 'devgrimoire_chat_dock_width';
 const DOCK_DEFAULT_WIDTH = 440;
 const DOCK_MIN_WIDTH = 320;
@@ -74,6 +79,8 @@ interface PendingAttachment {
   error?: string;
   /** For image previews — object URL, revoked on removal / send. */
   objectUrl?: string;
+  /** Project of the place the file was uploaded at; sending needs the same one. */
+  projectId: string;
 }
 
 const CHAT_ATTACHMENT_ACCEPT =
@@ -152,16 +159,101 @@ function isAbortError(err: unknown): boolean {
 /** Max per-file size check (client-side — final check is server-side). */
 const CHAT_ATTACHMENT_MAX_BYTES = 50 * 1024 * 1024;
 
-function getProjectIdFromPath(pathname: string): string | null {
-  const match = matchPath('/projects/:id/*', pathname) ?? matchPath('/projects/:id', pathname);
-  const id = match?.params?.id;
-  return typeof id === 'string' && /^[a-f0-9]{24}$/i.test(id) ? id : null;
+/*
+ * Tab labels for the place hint. `?tab=` is free text: unknown values show
+ * as they are. Static keys (no template strings) so they stay greppable.
+ */
+const PROJECT_TAB_LABEL_KEYS: Record<string, string> = {
+  overview: 'projectDetail.tab.overview',
+  todos: 'projectDetail.tab.todos',
+  milestones: 'projectDetail.tab.milestones',
+  sessions: 'projectDetail.tab.sessions',
+  activity: 'projectDetail.tab.activity',
+  knowledge: 'projectDetail.tab.knowledge',
+  changelog: 'projectDetail.tab.changelog',
+  manual: 'projectDetail.tab.manual',
+  'docs-health': 'projectDetail.tab.docsHealth',
+  graph: 'projectDetail.tab.graph',
+  oracle: 'projectDetail.tab.oracle',
+  research: 'projectDetail.tab.research',
+  snippets: 'projectDetail.tab.snippets',
+  files: 'projectDetail.tab.files',
+  features: 'projectDetail.tab.features',
+  schemas: 'projectDetail.tab.schemas',
+  dependencies: 'projectDetail.tab.dependencies',
+  releases: 'projectDetail.tab.releases',
+  soul: 'projectDetail.tab.soul',
+  workspaces: 'projectDetail.tab.workspaces',
+  environments: 'projectDetail.tab.environments',
+  secrets: 'projectDetail.tab.secrets',
+  'http-requests': 'projectDetail.tab.httpRequests',
+  ssh: 'projectDetail.tab.ssh',
+  kube: 'projectDetail.tab.kube',
+  'recurring-tasks': 'projectDetail.tab.recurringTasks',
+  workflows: 'nav.workflows',
+  commits: 'projectDetail.tab.commits',
+  logs: 'projectDetail.tab.logs',
+  access: 'projectDetail.tab.access',
+};
+
+const CUSTOMER_TAB_LABEL_KEYS: Record<string, string> = {
+  overview: 'customers.tab.overview',
+  projects: 'customers.tab.projects',
+  todos: 'customers.tab.todos',
+  activity: 'customers.tab.activity',
+  knowledge: 'customers.tab.knowledge',
+  manual: 'customers.tab.manual',
+  workflows: 'customers.tab.workflows',
+  files: 'customers.tab.files',
+  soul: 'customers.tab.soul',
+  snippets: 'customers.tab.snippets',
+  research: 'customers.tab.research',
+  environments: 'customers.tab.environments',
+  secrets: 'customers.tab.secrets',
+  monitoring: 'customers.tab.monitoring',
+  ssh: 'customers.tab.ssh',
+  kube: 'customers.tab.kube',
+  automation: 'nav.workflows',
+  contacts: 'customers.tab.contacts',
+};
+
+/** Display text of a place: `Name` or `Name · Tab`; null without project/customer. */
+function placeDisplay(
+  place: { projectId?: string; customerId?: string; label?: string; page?: string } | undefined,
+  t: TFunction,
+): string | null {
+  if (!place || (!place.projectId && !place.customerId)) return null;
+  const label = place.label || (place.projectId ? t('chat.project') : t('chat.customer'));
+  if (!place.page) return label;
+  const keys = place.projectId ? PROJECT_TAB_LABEL_KEYS : CUSTOMER_TAB_LABEL_KEYS;
+  const key = keys[place.page];
+  return t('chat.placeLabel', { label, page: key ? t(key) : place.page });
 }
 
-function getCustomerIdFromPath(pathname: string): string | null {
-  const match = matchPath('/customers/:id/*', pathname) ?? matchPath('/customers/:id', pathname);
-  const id = match?.params?.id;
-  return typeof id === 'string' && /^[a-f0-9]{24}$/i.test(id) ? id : null;
+/** Text the backend shows instead of a turn from a place the user may not see. */
+const HIDDEN_TURN_TEXT = '[Inhalt aus einem Bereich ohne Zugriff]';
+
+/**
+ * The visible messages, each user message with a place hint when its place
+ * differs from the previous user message's. Messages without a place count as
+ * "no place" in dock sessions; legacy sessions (with an owner) show nothing
+ * for them, their place is the session's owner.
+ */
+function placeLabelledMessages(
+  session: ChatSession,
+  t: TFunction,
+): Array<{ message: ChatMessage; placeLabel?: string }> {
+  const dock = !session.projectId && !session.customerId && session.ideAgent !== true;
+  let previous: string | undefined;
+  return session.messages
+    .filter((m) => m.role !== 'system')
+    .map((message) => {
+      if (message.role !== 'user' || message.content === HIDDEN_TURN_TEXT) return { message };
+      const text = placeDisplay(message.place, t) ?? (dock ? t('chat.placeNone') : '');
+      if (text === previous) return { message };
+      previous = text;
+      return text ? { message, placeLabel: text } : { message };
+    });
 }
 
 export default function ChatDock() {
@@ -171,19 +263,19 @@ export default function ChatDock() {
   const [open, setOpen] = useState(false);
   const [configured, setConfigured] = useState<boolean | null>(null);
   const [featureEnabled, setFeatureEnabled] = useState<boolean>(true);
+  /* Name lookups for the place hint (header and optimistic message label). */
   const [projects, setProjects] = useState<Project[]>([]);
-  const [projectId, setProjectId] = useState<string | null>(null);
-  const [customerId, setCustomerId] = useState<string | null>(null);
-  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
-  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null);
-  const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  /** History list of the user's conversations; `null` while loading. */
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [history, setHistory] = useState<ChatMineSession[] | null>(null);
   const [session, setSession] = useState<ChatSession | null>(null);
   const [draft, setDraft] = useState('');
   const [streaming, setStreaming] = useState<StreamingState | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [loadingSessions, setLoadingSessions] = useState(false);
   const [loadingSession, setLoadingSession] = useState(false);
   const [userLlm, setUserLlm] = useState<UserLlmConfig | null>(null);
+  /** Dismissible info line (browser fallback, dropped attachments). */
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const [retryDraft, setRetryDraft] = useState<string | null>(null);
   const [briefingMode, setBriefingMode] = useState(false);
@@ -232,10 +324,78 @@ export default function ChatDock() {
   const hasPendingImage = pendingAttachments.some((p) => isImageFile(p.file));
   const noVisionBanner = hasPendingImage && !visionAvailable;
 
+  /*
+   * The place shown in the header. Sending, uploading and tool calls read the
+   * place from the location again at the moment they happen (never from
+   * state), so a message is always asked where the user stands.
+   */
+  const currentPlace = useMemo(
+    () => placeFromLocation(location.pathname, location.search),
+    [location.pathname, location.search],
+  );
+  /** The place with the name of its project/customer (empty label when unknown). */
+  const labelledPlace = useCallback(
+    (place: ChatPlaceInput): ChatMessage['place'] => {
+      if (place.projectId) {
+        const name = projects.find((p) => p._id === place.projectId)?.name;
+        return { ...place, ...(name ? { label: name } : {}) };
+      }
+      if (place.customerId) {
+        const name = customers.find((c) => c._id === place.customerId)?.name;
+        return { ...place, ...(name ? { label: name } : {}) };
+      }
+      return undefined;
+    },
+    [projects, customers],
+  );
+  const currentPlaceText = placeDisplay(labelledPlace(currentPlace), t);
+  const attachAllowed = !!currentPlace.projectId;
+  /* Briefing ends in a project milestone: it needs a project place. */
+  const briefingAllowed = !!currentPlace.projectId;
+  const briefingActive = briefingMode && briefingAllowed;
+
+  /** Resolves while a dock session is being created on first use. */
+  const creatingSessionRef = useRef<Promise<string> | null>(null);
+
+  /** The open session's id; creates a dock session (no owner) when there is none. */
+  const ensureSession = useCallback(async (): Promise<string> => {
+    if (session) return session._id;
+    if (!creatingSessionRef.current) {
+      creatingSessionRef.current = api.chat.createSession().then((created) => {
+        setSession(created);
+        return created._id;
+      });
+    }
+    try {
+      return await creatingSessionRef.current;
+    } finally {
+      creatingSessionRef.current = null;
+    }
+  }, [session]);
+
+  const clearPendingAttachments = useCallback(() => {
+    setPendingAttachments((prev) => {
+      prev.forEach((p) => p.objectUrl && URL.revokeObjectURL(p.objectUrl));
+      return [];
+    });
+  }, []);
+
   const uploadFiles = useCallback(
     async (files: FileList | File[]) => {
-      const currentSessionId = session?._id;
-      if (!currentSessionId) return;
+      // Uploads are bound to the project of the place (the backend refuses others).
+      const place = placeFromLocation(location.pathname, location.search);
+      const placeProjectId = place.projectId;
+      if (!placeProjectId) {
+        setError(t('chat.attachNeedsProject'));
+        return;
+      }
+      let currentSessionId: string;
+      try {
+        currentSessionId = await ensureSession();
+      } catch (err) {
+        setError(errorMessage(err, t('common.error')));
+        return;
+      }
       const list = Array.from(files);
       for (const file of list) {
         const tempId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -244,13 +404,13 @@ export default function ChatDock() {
           if (objectUrl) URL.revokeObjectURL(objectUrl);
           setPendingAttachments((prev) => [
             ...prev,
-            { tempId, file, status: 'error', error: t('chat.attachTooLarge') },
+            { tempId, file, status: 'error', error: t('chat.attachTooLarge'), projectId: placeProjectId },
           ]);
           continue;
         }
-        setPendingAttachments((prev) => [...prev, { tempId, file, status: 'uploading', objectUrl }]);
+        setPendingAttachments((prev) => [...prev, { tempId, file, status: 'uploading', objectUrl, projectId: placeProjectId }]);
         try {
-          const res = await api.chat.uploadAttachment(currentSessionId, file);
+          const res = await api.chat.uploadAttachment(currentSessionId, file, place);
           setPendingAttachments((prev) =>
             prev.map((p) =>
               p.tempId === tempId ? { ...p, status: 'ready', attachmentId: res.id } : p,
@@ -267,7 +427,7 @@ export default function ChatDock() {
         }
       }
     },
-    [session?._id, t],
+    [location.pathname, location.search, ensureSession, t],
   );
 
   const removePendingAttachment = useCallback((tempId: string) => {
@@ -278,13 +438,20 @@ export default function ChatDock() {
     });
   }, []);
 
-  // Clear pending attachments when the active session changes — they're session-scoped on the server.
+  /*
+   * Attachments belong to the project they were uploaded at; the backend
+   * refuses them for a message asked elsewhere. A change of place drops them
+   * (with a notice) instead of failing on send.
+   */
+  const placeProjectId = currentPlace.projectId;
   useEffect(() => {
-    setPendingAttachments((prev) => {
-      prev.forEach((p) => p.objectUrl && URL.revokeObjectURL(p.objectUrl));
-      return [];
-    });
-  }, [session?._id]);
+    const stale = pendingAttachments.filter((p) => p.projectId !== placeProjectId);
+    if (stale.length === 0) return;
+    stale.forEach((p) => p.objectUrl && URL.revokeObjectURL(p.objectUrl));
+    const staleIds = new Set(stale.map((p) => p.tempId));
+    setPendingAttachments((prev) => prev.filter((p) => !staleIds.has(p.tempId)));
+    setFallbackNotice(t('chat.attachmentsDropped'));
+  }, [pendingAttachments, placeProjectId, t]);
 
   const [dockWidth, setDockWidth] = useState<number>(loadDockWidth);
   const [resizing, setResizing] = useState(false);
@@ -331,41 +498,6 @@ export default function ChatDock() {
     setDockWidth(DOCK_DEFAULT_WIDTH);
   };
 
-  const contextProjectId = useMemo(() => getProjectIdFromPath(location.pathname), [location.pathname]);
-  const contextCustomerId = useMemo(() => getCustomerIdFromPath(location.pathname), [location.pathname]);
-
-  // Auto-pick project/customer from URL or first project in list
-  useEffect(() => {
-    if (!open) return;
-    if (contextCustomerId && contextCustomerId !== customerId) {
-      setCustomerId(contextCustomerId);
-      setProjectId(null);
-      return;
-    }
-    if (projectId || customerId) return;
-    if (contextProjectId) {
-      setProjectId(contextProjectId);
-    } else if (projects.length > 0) {
-      setProjectId(projects[0]._id);
-    }
-  }, [open, contextProjectId, contextCustomerId, projects, projectId, customerId]);
-
-  // When URL changes to a different project/customer page, switch dock context
-  useEffect(() => {
-    if (contextCustomerId && contextCustomerId !== customerId) {
-      setCustomerId(contextCustomerId);
-      setProjectId(null);
-      return;
-    }
-    if (!contextCustomerId && customerId) {
-      // Left customer-detail page → fall back to project mode
-      setCustomerId(null);
-    }
-    if (contextProjectId && contextProjectId !== projectId) {
-      setProjectId(contextProjectId);
-    }
-  }, [contextProjectId, contextCustomerId, projectId, customerId]);
-
   // Fetch feature-enabled flag eagerly so we can hide the floating button
   // when an admin has globally disabled chat.
   useEffect(() => {
@@ -378,72 +510,23 @@ export default function ChatDock() {
       .catch(() => setFeatureEnabled(false));
   }, []);
 
-  // Fetch profile + project list when opening
+  // Fetch profile + name lists (for the place hint) when opening
   useEffect(() => {
     if (!open) return;
     api.profile.get()
       .then((p) => setUserLlm(p.llmConfig ?? null))
       .catch(() => setUserLlm(null));
     if (projects.length === 0) {
-      api.projects.list({ active: true })
+      api.projects.list()
         .then(setProjects)
         .catch(() => setProjects([]));
     }
-  }, [open, projects.length]);
-
-  // Load sessions for selected project/customer
-  const loadSessions = useCallback(async (owner: { projectId?: string | null; customerId?: string | null }) => {
-    setLoadingSessions(true);
-    try {
-      const list = await api.chat.listSessions({
-        projectId: owner.projectId || undefined,
-        customerId: owner.customerId || undefined,
-      });
-      setSessions(list);
-      return list;
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Error loading sessions');
-      return [];
-    } finally {
-      setLoadingSessions(false);
+    if (customers.length === 0) {
+      api.customers.list()
+        .then(setCustomers)
+        .catch(() => setCustomers([]));
     }
-  }, []);
-
-  // Load active workspaces for the selected project + restore the last
-  // explicitly-picked workspace from localStorage. Switching projects
-  // resets the active workspace so a stale id never leaks across projects.
-  useEffect(() => {
-    if (!projectId) {
-      setWorkspaces([]);
-      setActiveWorkspaceId(null);
-      return;
-    }
-    let cancelled = false;
-    api.workspaces
-      .list(projectId, 'active')
-      .then((list) => {
-        if (cancelled) return;
-        setWorkspaces(list);
-        const stored = typeof window !== 'undefined'
-          ? window.localStorage.getItem(LAST_WORKSPACE_KEY_PREFIX + projectId)
-          : null;
-        const valid = stored && list.some((w) => w._id === stored) ? stored : null;
-        setActiveWorkspaceId(valid);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setWorkspaces([]);
-        setActiveWorkspaceId(null);
-      });
-    return () => { cancelled = true; };
-  }, [projectId]);
-
-  const setActiveWorkspaceWithPersist = useCallback((wsId: string | null) => {
-    setActiveWorkspaceId(wsId);
-    if (typeof window === 'undefined' || !projectId) return;
-    if (wsId) window.localStorage.setItem(LAST_WORKSPACE_KEY_PREFIX + projectId, wsId);
-    else window.localStorage.removeItem(LAST_WORKSPACE_KEY_PREFIX + projectId);
-  }, [projectId]);
+  }, [open, projects.length, customers.length]);
 
   // Load detailed session with messages
   const loadSession = useCallback(async (id: string) => {
@@ -451,37 +534,51 @@ export default function ChatDock() {
     try {
       const s = await api.chat.getSession(id);
       setSession(s);
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error loading session');
+      return false;
     } finally {
       setLoadingSession(false);
     }
   }, []);
 
-  // When project/customer changes: load sessions and restore last session
+  // On first open: restore the user's last dock conversation (one per user).
+  const restoredRef = useRef(false);
   useEffect(() => {
-    if (!open) return;
-    if (!projectId && !customerId) return;
-    setSession(null);
-    setBriefingMode(false);
-    const ownerKey = projectId || `c:${customerId}`;
-    void (async () => {
-      const list = await loadSessions({ projectId, customerId });
-      const lastId = localStorage.getItem(LAST_SESSION_KEY_PREFIX + ownerKey);
-      const target = list.find((s) => s._id === lastId) ?? list[0];
-      if (target) {
-        await loadSession(target._id);
-      }
-    })();
-  }, [open, projectId, customerId, loadSessions, loadSession]);
+    if (!open || restoredRef.current) return;
+    restoredRef.current = true;
+    const lastId = localStorage.getItem(LAST_DOCK_SESSION_KEY);
+    if (!lastId) return;
+    void loadSession(lastId).then((ok) => {
+      if (ok) return;
+      // Deleted or no longer visible: start empty instead of showing the error.
+      localStorage.removeItem(LAST_DOCK_SESSION_KEY);
+      setError(null);
+    });
+  }, [open, loadSession]);
 
-  // Persist selected session per owner
+  // Remember the open conversation.
   useEffect(() => {
-    const ownerKey = projectId || (customerId ? `c:${customerId}` : null);
-    if (ownerKey && session?._id) {
-      localStorage.setItem(LAST_SESSION_KEY_PREFIX + ownerKey, session._id);
+    if (session?._id) localStorage.setItem(LAST_DOCK_SESSION_KEY, session._id);
+  }, [session?._id]);
+
+  const loadHistory = useCallback(async () => {
+    try {
+      setHistory(await api.chat.listMine());
+    } catch (err) {
+      setHistory([]);
+      setError(errorMessage(err, t('common.error')));
     }
-  }, [projectId, customerId, session?._id]);
+  }, [t]);
+
+  const toggleHistory = useCallback(() => {
+    if (!historyOpen) {
+      setHistory(null);
+      void loadHistory();
+    }
+    setHistoryOpen(!historyOpen);
+  }, [historyOpen, loadHistory]);
 
   // Auto-Scroll (M-42). Eine neue Nachricht holt die Ansicht immer ans Ende.
   // Während des Streamings nur, solange der Nutzer nicht hochgescrollt hat —
@@ -516,33 +613,37 @@ export default function ChatDock() {
     };
   }, []);
 
-  const createNewSession = useCallback(async () => {
-    if (!projectId && !customerId) return;
-    try {
-      const owner = { projectId: projectId || undefined, customerId: customerId || undefined };
-      const created = await api.chat.createSession(owner);
-      const list = await loadSessions(owner);
-      setSessions(list);
-      await loadSession(created._id);
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Error creating session');
-    }
-  }, [projectId, customerId, loadSessions, loadSession]);
+  /** Opens a stored conversation from the history list. */
+  const openConversation = useCallback(async (id: string) => {
+    setHistoryOpen(false);
+    if (session?._id === id) return;
+    setBriefingMode(false);
+    setError(null);
+    setRetryDraft(null);
+    clearPendingAttachments();
+    await loadSession(id);
+  }, [session?._id, loadSession, clearPendingAttachments]);
 
-  const deleteCurrentSession = useCallback(async () => {
-    if (!session) return;
-    try {
-      await api.chat.deleteSession(session._id);
-      setSession(null);
-      if (projectId || customerId) {
-        const list = await loadSessions({ projectId, customerId });
-        if (list[0]) await loadSession(list[0]._id);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Error deleting');
-    }
-  }, [session, projectId, customerId, loadSessions, loadSession]);
+  /** Empties the dock; the next send creates a new session. */
+  const resetConversation = useCallback(() => {
+    setSession(null);
+    setBriefingMode(false);
+    setError(null);
+    setRetryDraft(null);
+    clearPendingAttachments();
+    localStorage.removeItem(LAST_DOCK_SESSION_KEY);
+  }, [clearPendingAttachments]);
+
+  const newConversation = useCallback(() => {
+    setHistoryOpen(false);
+    resetConversation();
+  }, [resetConversation]);
+
+  const deleteConversation = useCallback(async (id: string) => {
+    await api.chat.deleteSession(id);
+    setHistory((prev) => prev?.filter((s) => s._id !== id) ?? prev);
+    if (session?._id === id) resetConversation();
+  }, [session?._id, resetConversation]);
 
   /**
    * Fragt vor einem schreibenden Tool nach (T-415).
@@ -672,6 +773,7 @@ export default function ChatDock() {
       content: string,
       attachmentIds: string[] | undefined,
       abort: AbortController,
+      place: ChatPlaceInput,
       activeBriefingMode?: boolean,
     ) => {
       await api.chat.streamMessage(
@@ -680,11 +782,14 @@ export default function ChatDock() {
         attachmentIds,
         serverStreamHandlers(sessionId, content, abort),
         abort.signal,
-        activeWorkspaceId,
+        null,
         activeBriefingMode,
+        undefined,
+        undefined,
+        place,
       );
     },
-    [activeWorkspaceId, serverStreamHandlers],
+    [serverStreamHandlers],
   );
 
   /**
@@ -719,13 +824,15 @@ export default function ChatDock() {
       attachmentIds: string[] | undefined,
       abort: AbortController,
       llm: UserLlmConfig,
+      place: ChatPlaceInput,
       activeBriefingMode?: boolean,
     ) => {
       if (!llm.endpoint?.trim() || !llm.model?.trim()) {
         throw new Error(t('chat.browserMissingConfig'));
       }
       setStreaming((s) => s ? { ...s, phase: 'context' } : s);
-      const prep = await api.chat.prepareMessage(sessionId, content, attachmentIds, activeWorkspaceId, activeBriefingMode);
+      // One place for the whole turn: prepare, tool calls and persist must agree.
+      const prep = await api.chat.prepareMessage(sessionId, content, attachmentIds, null, activeBriefingMode, place);
       const requestStart = Date.now();
       let firstTokenTs: number | null = null;
       setStreaming((s) => s ? { ...s, contextRefs: prep.contextRefs, phase: 'thinking', browserStartMs: requestStart } : s);
@@ -844,6 +951,7 @@ export default function ChatDock() {
             name: tc.name,
             projectId: prep.projectId,
             arguments: parsedArgs,
+            place,
           });
           setStreaming((s) => s ? {
             ...s,
@@ -899,6 +1007,7 @@ export default function ChatDock() {
           metrics,
           browserEndpointUrl: llm.endpoint,
           browserModel: llm.model,
+          place,
         });
         setStreaming((s) => {
           if (!s) return null;
@@ -921,6 +1030,7 @@ export default function ChatDock() {
           attachmentIds,
           browserEndpointUrl: llm.endpoint,
           browserModel: llm.model,
+          place,
         });
         setStreaming(null);
       }
@@ -928,11 +1038,11 @@ export default function ChatDock() {
     // `confirmToolCall` ist `useCallback`-stabil (haengt nur an `writeTools`,
     // das sich einmal beim Laden der Konfiguration aendert) — als Dependency
     // also unbedenklich, keine Neuerzeugung pro Render.
-    [t, activeWorkspaceId, confirmToolCall],
+    [t, confirmToolCall],
   );
 
   const sendMessage = useCallback(async () => {
-    if (!session || !draft.trim() || streaming) return;
+    if (!draft.trim() || streaming) return;
     // Block send while any upload is still in flight — avoids racing against
     // an attachment that isn't persisted yet.
     if (pendingAttachments.some((p) => p.status === 'uploading')) {
@@ -940,6 +1050,8 @@ export default function ChatDock() {
       return;
     }
     const content = draft.trim();
+    // The place of this message: read from the URL now, never from state.
+    const place = placeFromLocation(location.pathname, location.search);
     // Das Praedikat traegt die Verengung, die der `filter` vorher nur behauptet
     // hat: danach ist `attachmentId` ein `string`, kein `string | undefined`.
     const readyAttachments = pendingAttachments.filter(
@@ -960,17 +1072,27 @@ export default function ChatDock() {
     setError(null);
     setRetryDraft(null);
     setFallbackNotice(null);
-    setPendingAttachments((prev) => {
-      prev.forEach((p) => p.objectUrl && URL.revokeObjectURL(p.objectUrl));
-      return [];
-    });
+    setHistoryOpen(false);
+
+    // First message without a conversation: create the dock session now.
+    let sessionId: string;
+    try {
+      sessionId = await ensureSession();
+    } catch (err) {
+      setError(errorMessage(err, t('common.error')));
+      setRetryDraft(content);
+      return;
+    }
+    clearPendingAttachments();
 
     // Optimistically append user message
+    const messagePlace = labelledPlace(place);
     const userMsg: ChatMessage = {
       role: 'user',
       content,
       timestamp: new Date().toISOString(),
       attachments: attachmentRefsForUi,
+      ...(messagePlace ? { place: messagePlace } : {}),
     };
     setSession((prev) => prev ? { ...prev, messages: [...prev.messages, userMsg] } : prev);
 
@@ -981,11 +1103,12 @@ export default function ChatDock() {
     const useBrowserMode = userLlm?.mode === 'browser';
     const fallbackAllowed = !!userLlm?.fallbackEnabled;
     const outgoingAttachmentIds = attachmentIds.length > 0 ? attachmentIds : undefined;
+    const activeBriefing = briefingMode && !!place.projectId;
 
     try {
       if (useBrowserMode && userLlm) {
         try {
-          await runBrowserStream(session._id, content, outgoingAttachmentIds, abort, userLlm, briefingMode);
+          await runBrowserStream(sessionId, content, outgoingAttachmentIds, abort, userLlm, place, activeBriefing);
         } catch (err) {
           if (isAbortError(err) || abort.signal.aborted) {
             throw err;
@@ -997,13 +1120,10 @@ export default function ChatDock() {
           const detail = err instanceof Error ? err.message : String(err);
           setFallbackNotice(`${t('chat.browserFallbackUsed')} (${detail})`);
           setStreaming({ content: '', contextRefs: [], toolCalls: [], phase: 'queued', browserStartMs: Date.now() });
-          await runServerStream(session._id, content, outgoingAttachmentIds, abort, briefingMode);
+          await runServerStream(sessionId, content, outgoingAttachmentIds, abort, place, activeBriefing);
         }
       } else {
-        await runServerStream(session._id, content, outgoingAttachmentIds, abort, briefingMode);
-      }
-      if (projectId || customerId) {
-        loadSessions({ projectId, customerId }).catch(() => {});
+        await runServerStream(sessionId, content, outgoingAttachmentIds, abort, place, activeBriefing);
       }
     } catch (err) {
       if (!isAbortError(err)) {
@@ -1014,7 +1134,7 @@ export default function ChatDock() {
     } finally {
       if (abortRef.current === abort) abortRef.current = null;
     }
-  }, [session, draft, streaming, projectId, customerId, loadSessions, userLlm, runBrowserStream, runServerStream, pendingAttachments, briefingMode, t]);
+  }, [draft, streaming, location.pathname, location.search, ensureSession, clearPendingAttachments, labelledPlace, userLlm, runBrowserStream, runServerStream, pendingAttachments, briefingMode, t]);
 
   const stopStream = useCallback(() => {
     abortRef.current?.abort();
@@ -1128,72 +1248,53 @@ export default function ChatDock() {
           </div>
         ) : (
           <>
-            {/* Project + Session selectors */}
-            <div className="border-b border-gray-800 px-3 py-2 flex flex-col gap-2 bg-gray-900/50">
-              <div className="flex items-center gap-2">
-                <label className="text-xs text-gray-500 shrink-0 w-16">{t('chat.project')}</label>
-                <select
-                  value={projectId ?? ''}
-                  onChange={(e) => setProjectId(e.target.value || null)}
-                  className="flex-1 bg-gray-800 border border-gray-700 text-gray-200 rounded-sm px-2 py-1 text-xs focus:outline-hidden focus:ring-1 focus:ring-violet-500"
-                >
-                  <option value="">{t('chat.selectProject')}</option>
-                  {projects.map((p) => (
-                    <option key={p._id} value={p._id}>{p.name}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="flex items-center gap-2">
-                <label className="text-xs text-gray-500 shrink-0 w-16">{t('chat.session')}</label>
-                <select
-                  value={session?._id ?? ''}
-                  onChange={(e) => { if (e.target.value) { setBriefingMode(false); void loadSession(e.target.value); } }}
-                  disabled={!projectId || loadingSessions}
-                  className="flex-1 bg-gray-800 border border-gray-700 text-gray-200 rounded-sm px-2 py-1 text-xs focus:outline-hidden focus:ring-1 focus:ring-violet-500 disabled:opacity-50"
-                >
-                  {sessions.length === 0 && <option value="">{t('chat.noSessions')}</option>}
-                  {sessions.map((s) => (
-                    <option key={s._id} value={s._id}>{s.title}</option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={() => { void createNewSession(); }}
-                  disabled={!projectId}
-                  className="text-xs text-cyan-400 hover:text-cyan-300 px-2 disabled:opacity-50"
-                  title={t('chat.newSession')}
-                >
-                  +
-                </button>
-                {session && (
-                  <button
-                    type="button"
-                    onClick={() => { void deleteCurrentSession(); }}
-                    className="text-xs text-red-400 hover:text-red-300 px-1"
-                    title={t('common.delete')}
-                  >
-                    ×
-                  </button>
-                )}
-              </div>
-              {projectId && (
-                <div className="flex items-center gap-2">
-                  <label className="text-xs text-gray-500 shrink-0 w-16">{t('chat.workspace')}</label>
-                  <select
-                    value={activeWorkspaceId ?? ''}
-                    onChange={(e) => setActiveWorkspaceWithPersist(e.target.value || null)}
-                    disabled={workspaces.length === 0}
-                    className="flex-1 bg-gray-800 border border-gray-700 text-gray-200 rounded-sm px-2 py-1 text-xs focus:outline-hidden focus:ring-1 focus:ring-violet-500 disabled:opacity-50"
-                    title={t('chat.workspaceHint')}
-                  >
-                    <option value="">{t('chat.workspaceNone')}</option>
-                    {workspaces.map((w) => (
-                      <option key={w._id} value={w._id}>{w.name}</option>
-                    ))}
-                  </select>
-                </div>
-              )}
+            {/* Place of the next message + conversation controls */}
+            <div className="border-b border-gray-800 px-3 py-1.5 flex items-center gap-2 bg-gray-900/50">
+              <span
+                className="flex-1 min-w-0 truncate text-xs text-gray-400"
+                title={currentPlaceText ? t('chat.contextLine', { place: currentPlaceText }) : t('chat.contextNone')}
+              >
+                {currentPlaceText ? t('chat.contextLine', { place: currentPlaceText }) : t('chat.contextNone')}
+              </span>
+              <button
+                type="button"
+                title={t('chat.history')}
+                aria-label={t('chat.history')}
+                aria-expanded={historyOpen}
+                disabled={!!streaming}
+                className={`rounded-sm p-1 hover:bg-gray-800 hover:text-gray-200 disabled:opacity-40 ${historyOpen ? 'text-cyan-400' : 'text-gray-400'}`}
+                onClick={toggleHistory}
+              >
+                <History size={14} />
+              </button>
+              <button
+                type="button"
+                title={t('chat.newConversation')}
+                aria-label={t('chat.newConversation')}
+                disabled={!!streaming}
+                className="rounded-sm p-1 text-gray-400 hover:bg-gray-800 hover:text-gray-200 disabled:opacity-40"
+                onClick={newConversation}
+              >
+                <MessageSquarePlus size={14} />
+              </button>
             </div>
+            {historyOpen && !streaming && (
+              <ChatSessionList
+                sessions={history}
+                activeId={session?._id}
+                onOpen={(id) => { void openConversation(id); }}
+                onDelete={deleteConversation}
+                renderSubtitle={(s) => s.lastPlaceLabel}
+                labels={{
+                  loading: t('common.loading'),
+                  empty: t('chat.historyEmpty'),
+                  untitled: t('chat.untitled'),
+                  delete: t('common.delete'),
+                  deleteConfirm: t('chat.deleteConfirm'),
+                  cancel: t('common.cancel'),
+                }}
+              />
+            )}
 
             {/* Messages */}
             <div
@@ -1203,16 +1304,16 @@ export default function ChatDock() {
                 stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
               }}
             >
-              {!session && !loadingSession && (
+              {(!session || session.messages.length === 0) && !loadingSession && (
                 <div className="text-gray-600 text-xs text-center py-12">
-                  {projectId ? t('chat.startPrompt') : t('chat.selectProjectFirst')}
+                  {t('chat.startPrompt')}
                 </div>
               )}
               {loadingSession && (
                 <div className="text-gray-600 text-xs text-center py-12">{t('common.loading')}</div>
               )}
-              {session?.messages?.filter((m) => m.role !== 'system').map((msg, idx) => (
-                <MessageBubble key={idx} message={msg} />
+              {session && placeLabelledMessages(session, t).map(({ message, placeLabel }, idx) => (
+                <MessageBubble key={idx} message={message} placeLabel={placeLabel} internalLinks />
               ))}
               {streaming && (
                 <div className="bg-gray-800/60 border border-gray-700 rounded-lg p-3">
@@ -1225,7 +1326,7 @@ export default function ChatDock() {
                   )}
                   <div className="text-gray-200 text-sm">
                     {streaming.content ? (
-                      <Markdown>{streaming.content}</Markdown>
+                      <Markdown internalLinks>{streaming.content}</Markdown>
                     ) : (
                       <StreamingActivity phase={streaming.phase} activeToolName={streaming.activeToolName} />
                     )}
@@ -1274,12 +1375,12 @@ export default function ChatDock() {
                 dragActive ? 'border-violet-500 bg-violet-900/10' : 'border-gray-800'
               }`}
               onDragEnter={(e) => {
-                if (!session || streaming) return;
+                if (!attachAllowed || streaming || loadingSession) return;
                 e.preventDefault();
                 setDragActive(true);
               }}
               onDragOver={(e) => {
-                if (!session || streaming) return;
+                if (!attachAllowed || streaming || loadingSession) return;
                 e.preventDefault();
                 setDragActive(true);
               }}
@@ -1288,7 +1389,7 @@ export default function ChatDock() {
                 if (e.currentTarget === e.target) setDragActive(false);
               }}
               onDrop={(e) => {
-                if (!session || streaming) return;
+                if (!attachAllowed || streaming || loadingSession) return;
                 e.preventDefault();
                 setDragActive(false);
                 if (e.dataTransfer.files?.length) {
@@ -1353,7 +1454,7 @@ export default function ChatDock() {
                 </div>
               )}
 
-              {briefingMode && (
+              {briefingActive && (
                 <div className="mb-2 px-3 py-2 text-xs bg-violet-900/20 border border-violet-800/40 rounded-sm text-violet-300">
                   {t('chat.briefingMode.banner')}
                 </div>
@@ -1373,9 +1474,9 @@ export default function ChatDock() {
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  disabled={!session || !!streaming}
+                  disabled={!attachAllowed || !!streaming || loadingSession}
                   className="shrink-0 w-9 h-9 flex items-center justify-center rounded-sm bg-gray-800 border border-gray-700 text-gray-300 hover:bg-gray-700 hover:text-gray-100 disabled:opacity-40 disabled:cursor-not-allowed"
-                  title={t('chat.attachFile')}
+                  title={attachAllowed ? t('chat.attachFile') : t('chat.attachNeedsProject')}
                   aria-label={t('chat.attachFile')}
                 >
                   📎
@@ -1386,7 +1487,7 @@ export default function ChatDock() {
                   onChange={(e) => setDraft(e.target.value)}
                   onKeyDown={onKeyDown}
                   onPaste={(e) => {
-                    if (!session || streaming) return;
+                    if (!attachAllowed || streaming || loadingSession) return;
                     const items = e.clipboardData?.items;
                     if (!items) return;
                     const imageFiles: File[] = [];
@@ -1402,22 +1503,24 @@ export default function ChatDock() {
                       void uploadFiles(imageFiles);
                     }
                   }}
-                  placeholder={session ? t('chat.inputPlaceholder') : t('chat.selectOrCreateSession')}
-                  disabled={!session || !!streaming}
+                  placeholder={t('chat.inputPlaceholder')}
+                  disabled={!!streaming || loadingSession}
                   rows={2}
                   className="flex-1 bg-gray-800 border border-gray-700 text-gray-200 rounded-sm px-3 py-2 text-sm resize-none focus:outline-hidden focus:ring-1 focus:ring-violet-500 disabled:opacity-50"
                 />
                 <button
                   type="button"
                   onClick={() => setBriefingMode((v) => !v)}
-                  disabled={!session}
+                  disabled={!briefingAllowed}
                   className={`shrink-0 w-9 h-9 flex items-center justify-center rounded border transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
-                    briefingMode
+                    briefingActive
                       ? 'bg-violet-900/40 border-violet-700 text-violet-300'
                       : 'bg-gray-800 border-gray-700 text-gray-400 hover:bg-gray-700 hover:text-gray-200'
                   }`}
                   aria-label={t('chat.briefingMode.toggle')}
-                  title={briefingMode ? t('chat.briefingMode.tooltipOn') : t('chat.briefingMode.tooltipOff')}
+                  title={!briefingAllowed
+                    ? t('chat.briefingMode.needsProject')
+                    : briefingActive ? t('chat.briefingMode.tooltipOn') : t('chat.briefingMode.tooltipOff')}
                 >
                   <Sparkles className="w-4 h-4" />
                 </button>
@@ -1430,7 +1533,7 @@ export default function ChatDock() {
                     variant="primary"
                     size="md"
                     onClick={() => { void sendMessage(); }}
-                    disabled={!draft.trim() || !session}
+                    disabled={!draft.trim() || loadingSession}
                   >
                     {t('chat.send')}
                   </Button>
@@ -1498,7 +1601,19 @@ export function StreamingActivity({
   );
 }
 
-export function MessageBubble({ message, extra }: { message: ChatMessage; extra?: ReactNode }) {
+export function MessageBubble({
+  message,
+  extra,
+  placeLabel,
+  internalLinks = false,
+}: {
+  message: ChatMessage;
+  extra?: ReactNode;
+  /** Small place hint next to the sender (dock: where the question was asked). */
+  placeLabel?: string;
+  /** Turns `/open/…` links and context hits into router links. */
+  internalLinks?: boolean;
+}) {
   const { t } = useTranslation();
   const isUser = message.role === 'user';
   const [expanded, setExpanded] = useState(false);
@@ -1508,6 +1623,11 @@ export function MessageBubble({ message, extra }: { message: ChatMessage; extra?
       <div className="flex items-center justify-between mb-1.5">
         <span className={`text-xs font-medium ${isUser ? 'text-violet-300' : 'text-cyan-400'}`}>
           {isUser ? t('chat.you') : t('chat.assistant')}
+          {placeLabel && (
+            <span className="ml-2 font-normal text-[10px] text-gray-500" title={t('chat.placeHint')}>
+              {placeLabel}
+            </span>
+          )}
         </span>
         <button
           type="button"
@@ -1538,7 +1658,7 @@ export function MessageBubble({ message, extra }: { message: ChatMessage; extra?
       {extra && <div className="mb-2">{extra}</div>}
       {(message.content.trim() !== '' || !extra) && (
         <div className="text-gray-200 text-sm">
-          <Markdown>{message.content}</Markdown>
+          <Markdown internalLinks={internalLinks}>{message.content}</Markdown>
         </div>
       )}
       {message.attachments && message.attachments.length > 0 && (
@@ -1587,7 +1707,7 @@ export function MessageBubble({ message, extra }: { message: ChatMessage; extra?
           >
             {expanded ? '▾' : '▸'} {t('chat.contextUsed', { count: message.contextUsed.length })}
           </button>
-          {expanded && <ContextRefs refs={message.contextUsed} />}
+          {expanded && <ContextRefs refs={message.contextUsed} linked={internalLinks} />}
         </div>
       )}
       {message.metrics && <MetricsBadge metrics={message.metrics} />}
@@ -1673,13 +1793,21 @@ function ToolCallRow({
   );
 }
 
-function ContextRefs({ refs }: { refs: ChatContextRef[] }) {
+const HEX24 = /^[0-9a-f]{24}$/i;
+
+function ContextRefs({ refs, linked = false }: { refs: ChatContextRef[]; linked?: boolean }) {
   return (
     <ul className="mt-1.5 space-y-0.5 text-xs text-gray-500">
       {refs.map((r, i) => (
         <li key={i} className="truncate">
           <span className="text-gray-600">[{r.entity}]</span>{' '}
-          <span className="text-gray-400">{r.title || '(ohne Titel)'}</span>
+          {linked && isLinkable(r.entity) && HEX24.test(r.entityId) ? (
+            <Link to={`/open/${r.entity}/${r.entityId}`} className="text-cyan-400 hover:underline">
+              {r.title || '(ohne Titel)'}
+            </Link>
+          ) : (
+            <span className="text-gray-400">{r.title || '(ohne Titel)'}</span>
+          )}
           {typeof r.score === 'number' && (
             <span className="text-gray-700"> · {Math.round(r.score * 100)}%</span>
           )}

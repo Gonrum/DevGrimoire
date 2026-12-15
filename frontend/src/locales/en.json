@@ -1994,16 +1994,7 @@
     "open": "Open chat",
     "title": "Project chat",
     "project": "Project",
-    "session": "Session",
-    "workspace": "Workspace",
-    "workspaceNone": "(none — no workspace context)",
-    "workspaceHint": "When selected, the workspace name + path + repo are injected as a context line on every message you send.",
-    "selectProject": "— Select project —",
-    "noSessions": "— no session —",
-    "newSession": "New session",
     "startPrompt": "Ask a question about the project.",
-    "selectProjectFirst": "Select a project first.",
-    "selectOrCreateSession": "Create or select a session",
     "inputPlaceholder": "Ask... (Enter = send, Shift+Enter = newline)",
     "inputHint": "Enter to send · Shift+Enter = newline · ESC = close",
     "send": "Send",
@@ -2043,7 +2034,8 @@
       "toggle": "Toggle briefing mode",
       "tooltipOff": "Start briefing mode — agent will ask for requirements",
       "tooltipOn": "Briefing mode active (click to exit)",
-      "banner": "Briefing mode active — describe your feature idea; the agent will ask clarifying questions and can create a milestone."
+      "banner": "Briefing mode active — describe your feature idea; the agent will ask clarifying questions and can create a milestone.",
+      "needsProject": "Briefing needs a project — open a project to use briefing mode."
     },
     "toolConfirm": {
       "title": "Confirm action",
@@ -2062,7 +2054,20 @@
       "confirm": "Confirm & run",
       "cancel": "Cancel",
       "rejectedResult": "Rejected by the user — not executed."
-    }
+    },
+    "contextLine": "Context: {{place}}",
+    "contextNone": "Context: no project",
+    "history": "History",
+    "newConversation": "New conversation",
+    "attachNeedsProject": "Attachments need a project — open a project to attach files.",
+    "attachmentsDropped": "Place changed — pending attachments were discarded, they belong to the previous project.",
+    "placeLabel": "{{label}} · {{page}}",
+    "placeNone": "no project",
+    "placeHint": "Place the question was asked at",
+    "customer": "Customer",
+    "historyEmpty": "No conversations yet.",
+    "untitled": "Untitled",
+    "deleteConfirm": "Delete?"
   },
   "chatLog": {
     "title": "Chat activity",
