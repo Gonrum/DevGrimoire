@@ -139,6 +139,7 @@ function planCommand(command: string, context: Record<string, unknown>): Command
   const missing = new Set<string>();
   const invalid = new Set<string>();
   const quoted = new Set<string>();
+  const escaped = new Set<string>();
   const expanded: ScriptLine[] = [];
   for (const l of lines) {
     const e = expandShellCommand(l.command, context);
@@ -148,10 +149,11 @@ function planCommand(command: string, context: Record<string, unknown>): Command
       e.missing.forEach((p) => missing.add(p));
       e.invalid.forEach((p) => invalid.add(p));
       e.quoted.forEach((p) => quoted.add(p));
+      e.escaped.forEach((p) => escaped.add(p));
     }
   }
   if (missing.size > 0 || invalid.size > 0) {
-    return { ok: false, result: templateUnresolved([...missing], [...invalid], [...quoted]) };
+    return { ok: false, result: templateUnresolved([...missing], [...invalid], [...quoted], [...escaped]) };
   }
   return { ok: true, lines: expanded };
 }
@@ -228,12 +230,17 @@ function secretForms(secretValues: string[]): string[] {
   return [...secretValues, ...secretValues.map((v) => shellQuote(v))];
 }
 
-function templateUnresolved(missing: string[], invalid: string[], quoted: string[] = []): NodeResult {
+function templateUnresolved(
+  missing: string[],
+  invalid: string[],
+  quoted: string[] = [],
+  escaped: string[] = [],
+): NodeResult {
   const parts: string[] = [];
   if (missing.length > 0) parts.push(`fehlend: ${missing.join(', ')}`);
   // Pfade in Quotes stehen auch in `invalid`; dort nur die übrigen nennen,
   // damit der Grund nicht doppelt und missverständlich erscheint.
-  const unrenderable = invalid.filter((p) => !quoted.includes(p));
+  const unrenderable = invalid.filter((p) => !quoted.includes(p) && !escaped.includes(p));
   if (unrenderable.length > 0) parts.push(`nicht darstellbar: ${unrenderable.join(', ')}`);
   if (quoted.length > 0) {
     parts.push(
@@ -241,12 +248,15 @@ function templateUnresolved(missing: string[], invalid: string[], quoted: string
         '{{…}} wird automatisch shell-sicher gequotet',
     );
   }
+  if (escaped.length > 0) {
+    parts.push(`Platzhalter nach Backslash: ${escaped.join(', ')} — den Backslash vor {{…}} entfernen`);
+  }
   return {
     status: 'failed',
     error: {
       code: 'template_unresolved',
       message: cap(`Platzhalter nicht auflösbar (${parts.join('; ')})`),
-      details: { missing, invalid, quoted },
+      details: { missing, invalid, quoted, escaped },
     },
   };
 }

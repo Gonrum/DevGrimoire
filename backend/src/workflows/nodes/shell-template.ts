@@ -53,11 +53,12 @@ function renderValue(value: unknown): string | undefined {
 
 export type ShellExpansion =
   | { ok: true; command: string }
-  | { ok: false; missing: string[]; invalid: string[]; quoted: string[] };
+  | { ok: false; missing: string[]; invalid: string[]; quoted: string[]; escaped: string[] };
 
 const PLACEHOLDER = /\{\{\{\s*([^}]+?)\s*\}\}\}|\{\{\s*([^}]+?)\s*\}\}/y;
 
-type QuoteState = 'none' | 'single' | 'double';
+/** `ansi` is bash's `$'…'`: like single quotes, but a backslash escapes the next character. */
+type QuoteState = 'none' | 'single' | 'double' | 'ansi';
 
 /**
  * Expandiert Platzhalter in einem Shell-Befehl. `{{ pfad }}` wird gequotet
@@ -81,11 +82,17 @@ type QuoteState = 'none' | 'single' | 'double';
  * Nichts wird als Literal durchgereicht: unbekannte Pfade landen in `missing`,
  * nicht darstellbare Werte (NUL, Funktion, BigInt …) in `invalid`; alle Listen
  * dedupliziert, der Befehl wird dann nicht geliefert.
+ *
+ * bash's ANSI-C quoting `$'…'` counts as a quote too (there a backslash escapes
+ * the next character, so `$'a\' {{t}}'` keeps the placeholder inside). A
+ * placeholder right after an escaping backslash (`\{{t}}`) is rejected and
+ * listed in `escaped`: expanded, the backslash would escape the opening `'` of
+ * the quoting; passed through, the command would run with a raw placeholder.
  */
 export function expandShellCommand(command: string, context: Record<string, unknown>): ShellExpansion {
-  const { out, missing, invalid, quoted } = scanShellTemplate(command, context);
+  const { out, missing, invalid, quoted, escaped } = scanShellTemplate(command, context);
   return missing.length > 0 || invalid.length > 0
-    ? { ok: false, missing, invalid, quoted }
+    ? { ok: false, missing, invalid, quoted, escaped }
     : { ok: true, command: out };
 }
 
@@ -151,10 +158,19 @@ const WORD_BREAK = /[\s;&|()<>]/;
 function scanShellTemplate(
   command: string,
   context: Record<string, unknown>,
-): { out: string; missing: string[]; invalid: string[]; quoted: string[]; state: QuoteState; code: string } {
+): {
+  out: string;
+  missing: string[];
+  invalid: string[];
+  quoted: string[];
+  escaped: string[];
+  state: QuoteState;
+  code: string;
+} {
   const missing: string[] = [];
   const invalid: string[] = [];
   const quoted: string[] = [];
+  const escaped: string[] = [];
   const add = (list: string[], path: string) => {
     if (!list.includes(path)) list.push(path);
   };
@@ -206,16 +222,38 @@ function scanShellTemplate(
     // Backslash maskiert außerhalb von Single-Quotes das nächste Zeichen — ein
     // `\"` öffnet also keinen Quote. Beide Zeichen werden unverändert übernommen.
     if (ch === '\\' && state !== 'single' && i + 1 < command.length) {
+      PLACEHOLDER.lastIndex = i + 1;
+      const escapedPlaceholder = PLACEHOLDER.exec(command);
+      if (escapedPlaceholder) {
+        const path = (escapedPlaceholder[1] ?? escapedPlaceholder[2] ?? '').trim();
+        add(invalid, path);
+        add(escaped, path);
+        code += 'x';
+        i += 1 + escapedPlaceholder[0].length;
+        continue;
+      }
       out += command.slice(i, i + 2);
       code += 'xx';
       i += 2;
       continue;
     }
+    if (state === 'none' && ch === '$') {
+      // `$$` is one token (the PID): its second `$` never starts `$'`.
+      // `$'` opens ANSI-C quoting; both characters are kept.
+      const next = command[i + 1];
+      if (next === '$' || next === "'") {
+        out += ch + next;
+        code += next === '$' ? '$$' : 'xx';
+        if (next === "'") state = 'ansi';
+        i += 2;
+        continue;
+      }
+    }
     const before = state;
     if (state === 'none') {
       if (ch === "'") state = 'single';
       else if (ch === '"') state = 'double';
-    } else if (state === 'single') {
+    } else if (state === 'single' || state === 'ansi') {
       if (ch === "'") state = 'none';
     } else if (ch === '"') {
       state = 'none';
@@ -224,5 +262,5 @@ function scanShellTemplate(
     out += ch;
     i += 1;
   }
-  return { out, missing, invalid, quoted, state, code };
+  return { out, missing, invalid, quoted, escaped, state, code };
 }

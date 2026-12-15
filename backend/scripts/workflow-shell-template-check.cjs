@@ -18,7 +18,7 @@ assert.deepEqual(expandShellCommand('echo {{nodes.a.n}}', { nodes: { a: { n: 3 }
   ok: true,
   command: "echo '3'",
 });
-assert.deepEqual(expandShellCommand('echo {{nope}}', {}), { ok: false, missing: ['nope'], invalid: [], quoted: [] });
+assert.deepEqual(expandShellCommand('echo {{nope}}', {}), { ok: false, missing: ['nope'], invalid: [], quoted: [], escaped: [] });
 
 // Whitespace in den Klammern, context.-Präfix
 assert.equal(expandShellCommand('echo {{ context.t }}', { t: 'a' }).command, "echo 'a'");
@@ -36,7 +36,7 @@ assert.equal(expandShellCommand('echo {{o}}', { o: { k: 1 } }).command, `echo '{
 assert.equal(expandShellCommand('echo {{{n}}}', { n: null }).command, 'echo null');
 
 // Alle fehlenden Pfade, dedupliziert
-assert.deepEqual(expandShellCommand('{{a}} {{{b}}} {{a}} {{ok}}', { ok: 1 }), { ok: false, missing: ['a', 'b'], invalid: [], quoted: [] });
+assert.deepEqual(expandShellCommand('{{a}} {{{b}}} {{a}} {{ok}}', { ok: 1 }), { ok: false, missing: ['a', 'b'], invalid: [], quoted: [], escaped: [] });
 
 // Kein Platzhalter
 assert.deepEqual(expandShellCommand('ls -la', {}), { ok: true, command: 'ls -la' });
@@ -44,12 +44,12 @@ assert.deepEqual(expandShellCommand('ls -la', {}), { ok: true, command: 'ls -la'
 // Objekt: JSON maskiert NUL als \u0000, bleibt also sicher
 assert.equal(expandShellCommand('x {{o}}', { o: { k: 'p\0q' } }).ok, true);
 // NUL, Funktion, BigInt -> invalid (fail closed), dedupliziert
-assert.deepEqual(expandShellCommand('x {{a}} {{{a}}}', { a: 'p\0q' }), { ok: false, missing: [], invalid: ['a'], quoted: [] });
-assert.deepEqual(expandShellCommand('x {{f}}', { f: () => 1 }), { ok: false, missing: [], invalid: ['f'], quoted: [] });
-assert.deepEqual(expandShellCommand('x {{b}}', { b: 10n }), { ok: false, missing: [], invalid: ['b'], quoted: [] });
+assert.deepEqual(expandShellCommand('x {{a}} {{{a}}}', { a: 'p\0q' }), { ok: false, missing: [], invalid: ['a'], quoted: [], escaped: [] });
+assert.deepEqual(expandShellCommand('x {{f}}', { f: () => 1 }), { ok: false, missing: [], invalid: ['f'], quoted: [], escaped: [] });
+assert.deepEqual(expandShellCommand('x {{b}}', { b: 10n }), { ok: false, missing: [], invalid: ['b'], quoted: [], escaped: [] });
 const circ = {};
 circ.self = circ;
-assert.deepEqual(expandShellCommand('x {{c}}', { c: circ }), { ok: false, missing: [], invalid: ['c'], quoted: [] });
+assert.deepEqual(expandShellCommand('x {{c}}', { c: circ }), { ok: false, missing: [], invalid: ['c'], quoted: [], escaped: [] });
 
 // Prototyp-Schlüssel lösen nicht auf
 assert.deepEqual(expandShellCommand('x {{constructor}} {{{toString}}}', {}), {
@@ -57,6 +57,7 @@ assert.deepEqual(expandShellCommand('x {{constructor}} {{{toString}}}', {}), {
   missing: ['constructor', 'toString'],
   invalid: [],
   quoted: [],
+  escaped: [],
 });
 // Arrays: Index und length sind eigene Eigenschaften
 assert.equal(expandShellCommand('x {{l.1}} {{l.length}}', { l: ['a', 'b'] }).command, "x 'b' '2'");
@@ -69,10 +70,11 @@ assert.deepEqual(expandShellCommand('git commit -m "{{nodes.find.todo.title}}"',
   missing: [],
   invalid: ['nodes.find.todo.title'],
   quoted: ['nodes.find.todo.title'],
+  escaped: [],
 });
-assert.deepEqual(expandShellCommand("echo '{{t}}'", evil), { ok: false, missing: [], invalid: ['t'], quoted: ['t'] });
-assert.deepEqual(expandShellCommand('echo "pre {{{t}}} post"', evil), { ok: false, missing: [], invalid: ['t'], quoted: ['t'] });
-assert.deepEqual(expandShellCommand("echo 'a' \"b {{t}}\"", evil), { ok: false, missing: [], invalid: ['t'], quoted: ['t'] });
+assert.deepEqual(expandShellCommand("echo '{{t}}'", evil), { ok: false, missing: [], invalid: ['t'], quoted: ['t'], escaped: [] });
+assert.deepEqual(expandShellCommand('echo "pre {{{t}}} post"', evil), { ok: false, missing: [], invalid: ['t'], quoted: ['t'], escaped: [] });
+assert.deepEqual(expandShellCommand("echo 'a' \"b {{t}}\"", evil), { ok: false, missing: [], invalid: ['t'], quoted: ['t'], escaped: [] });
 // Quote ist vor dem Platzhalter wieder geschlossen -> erlaubt
 assert.equal(expandShellCommand("echo 'a' {{t}} \"b\"", evil).command, "echo 'a' '$(id) `id`' \"b\"");
 // Single-Quote innerhalb von Double-Quotes öffnet nichts: "it's" {{t}} ist blank
@@ -89,7 +91,7 @@ assert.equal(expandShellCommand("echo 'a\\' {{t}}", { t: 'v' }).command, "echo '
 assert.deepEqual(expandShellCommand('echo "{{t}}', { t: 'v' }).quoted, ['t']);
 // In Quotes und zugleich fehlend: nur als quoted/invalid, nicht als missing
 assert.deepEqual(expandShellCommand('echo "{{gibtsnicht}}"', {}), {
-  ok: false, missing: [], invalid: ['gibtsnicht'], quoted: ['gibtsnicht'],
+  ok: false, missing: [], invalid: ['gibtsnicht'], quoted: ['gibtsnicht'], escaped: [],
 });
 // Gequotete Literale ohne Platzhalter bleiben unverändert
 assert.deepEqual(expandShellCommand('echo "a b" \'c d\' \\$HOME', {}), { ok: true, command: 'echo "a b" \'c d\' \\$HOME' });
@@ -128,5 +130,32 @@ assert.equal(shellLineShape('echo "<<x"').heredoc, false);
 assert.equal(shellLineShape('echo x # <<EOF').heredoc, false);
 // Platzhalter im Kommentar nach Apostroph: nicht mehr als „in Quotes" abgelehnt.
 assert.deepEqual(expandShellCommand("true # it's {{t}}", { t: 'v' }), { ok: true, command: "true # it's 'v'" });
+
+// T-506: bash ANSI-C quoting $'…' — a backslash escapes the next character,
+// so $'a\' {{t}}' keeps {{t}} inside the quote (bash would run the value unquoted).
+assert.deepEqual(expandShellCommand("echo $'a\\' {{t}}'", evil), { ok: false, missing: [], invalid: ['t'], quoted: ['t'], escaped: [] });
+assert.deepEqual(expandShellCommand("echo $'x' {{t}}", { t: 'v' }), { ok: true, command: "echo $'x' 'v'" });
+assert.deepEqual(expandShellCommand("echo $'{{t}}'", evil), { ok: false, missing: [], invalid: ['t'], quoted: ['t'], escaped: [] });
+assert.equal(endsInsideQuotes("echo $'a\\'"), true);
+assert.equal(endsInsideQuotes("echo $'a\\''"), false);
+// In plain single quotes the backslash stays literal: 'a\' closes the quote.
+assert.deepEqual(expandShellCommand("echo 'a\\' {{t}}", { t: 'v' }), { ok: true, command: "echo 'a\\' 'v'" });
+// $$ is the PID: its second $ does not start $'…'.
+assert.deepEqual(expandShellCommand("echo $$'x' {{t}}", { t: 'v' }), { ok: true, command: "echo $$'x' 'v'" });
+// Inside double quotes $' is literal; the closing " still ends the quote.
+assert.deepEqual(expandShellCommand("echo \"$'\" {{t}}", { t: 'v' }), { ok: true, command: "echo \"$'\" 'v'" });
+// Escaped $ is no ANSI-C quote: \$' opens a plain single quote.
+assert.deepEqual(expandShellCommand("echo \\$'x\\' {{t}}", { t: 'v' }), { ok: true, command: "echo \\$'x\\' 'v'" });
+// $"…" (locale string) behaves like double quotes.
+assert.deepEqual(expandShellCommand('echo $"{{t}}"', evil), { ok: false, missing: [], invalid: ['t'], quoted: ['t'], escaped: [] });
+
+// T-506 / R17: a placeholder right after an escaping backslash is rejected,
+// never passed through literally (and never expanded: \'…' would unquote it).
+assert.deepEqual(expandShellCommand('echo \\{{t}}', { t: 'v' }), { ok: false, missing: [], invalid: ['t'], quoted: [], escaped: ['t'] });
+assert.deepEqual(expandShellCommand('echo \\{{{t}}}', { t: 'v' }), { ok: false, missing: [], invalid: ['t'], quoted: [], escaped: ['t'] });
+// An escaped backslash is no escape for the placeholder.
+assert.deepEqual(expandShellCommand('echo \\\\{{t}}', { t: 'v' }), { ok: true, command: "echo \\\\'v'" });
+// In single quotes the backslash is literal and the placeholder is quoted.
+assert.deepEqual(expandShellCommand("echo '\\{{t}}'", { t: 'v' }), { ok: false, missing: [], invalid: ['t'], quoted: ['t'], escaped: [] });
 
 console.log('workflow-shell-template-check: OK');
