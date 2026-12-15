@@ -3463,6 +3463,12 @@
     "agent": {
       "title": "Agent",
       "newConversation": "New conversation",
+      "sessions": "Previous conversations",
+      "sessionsEmpty": "No saved conversations yet.",
+      "sessionUntitled": "Untitled",
+      "sessionDelete": "Delete conversation",
+      "sessionDeleteConfirm": "Delete",
+      "sessionBusy": "The running conversation can only be deleted after the reply.",
       "mode": "Mode",
       "modeConfirm": "Confirm",
       "modeDirect": "Direct",

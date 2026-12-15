@@ -3846,14 +3846,18 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(endpoint),
       }),
-    /** With `workspaceId` (requires `projectId`): only that workspace's IDE agent sessions. */
-    listSessions: (owner: { projectId?: string; customerId?: string; workspaceId?: string }, includeArchived = false) => {
+    /** ChatDock sessions (IDE agent sessions excluded, see `listAgentSessions`). */
+    listSessions: (owner: { projectId?: string; customerId?: string }, includeArchived = false) => {
       const params = new URLSearchParams();
       if (owner.projectId) params.set('projectId', owner.projectId);
       if (owner.customerId) params.set('customerId', owner.customerId);
-      if (owner.workspaceId) params.set('workspaceId', owner.workspaceId);
       if (includeArchived) params.set('includeArchived', 'true');
       return request<ChatSession[]>(`/chat/sessions?${params}`);
+    },
+    /** IDE agent sessions of one workspace, newest first, without their messages. */
+    listAgentSessions: (projectId: string, workspaceId: string) => {
+      const params = new URLSearchParams({ projectId, workspaceId });
+      return request<ChatSessionSummary[]>(`/chat/sessions?${params}`);
     },
     getSession: (id: string) => request<ChatSession>(`/chat/sessions/${id}`),
     createSession: (
@@ -4425,6 +4429,9 @@ export interface ChatSession {
   createdAt: string;
   updatedAt: string;
 }
+
+/** A session as listed without its messages (IDE agent history). */
+export type ChatSessionSummary = Omit<ChatSession, 'messages'>;
 
 export interface ChatPreparedTool {
   type: 'function';

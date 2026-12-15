@@ -3462,6 +3462,12 @@
     "agent": {
       "title": "Agent",
       "newConversation": "Neue Unterhaltung",
+      "sessions": "Frühere Unterhaltungen",
+      "sessionsEmpty": "Noch keine gespeicherten Unterhaltungen.",
+      "sessionUntitled": "Ohne Titel",
+      "sessionDelete": "Unterhaltung löschen",
+      "sessionDeleteConfirm": "Löschen",
+      "sessionBusy": "Die laufende Unterhaltung kann erst nach der Antwort gelöscht werden.",
       "mode": "Modus",
       "modeConfirm": "Bestätigen",
       "modeDirect": "Direkt",

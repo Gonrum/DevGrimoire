@@ -89,10 +89,19 @@ function makeChatModel() {
   return {
     store,
     create: async (d) => { const s = { _id: oid(), title: 't', createdAt: new Date(), ...d }; store.push(s); return s; },
-    find: (filter) => {
+    projections: [],
+    find(filter, projection) {
+      this.projections.push(projection);
       const chain = { sort: () => chain, skip: () => chain, limit: () => chain, exec: async () => store.filter(sift(filter)) };
       return chain;
     },
+    deleteMany: (filter) => ({
+      exec: async () => {
+        const hit = store.filter(sift(filter));
+        for (const d of hit) store.splice(store.indexOf(d), 1);
+        return { deletedCount: hit.length };
+      },
+    }),
   };
 }
 const chatService = (ws, model = makeChatModel()) => ({ model, svc: new ChatService(model, {}, events, ws) });
@@ -339,6 +348,35 @@ const USER = oid().toString();
     assert.deepEqual(forA.map((s) => String(s._id)), [String(a._id)]);
     await rejectsWith(() => svc.listSessions({ projectId: String(PROJECT) }, USER, { workspaceId: 'zzz' }), 400);
     await rejectsWith(() => svc.listSessions({ customerId: String(oid()) }, USER, { workspaceId: String(wsA._id) }), 400);
+  });
+
+  await check('list with workspaceId leaves the messages out; the ChatDock list keeps them', async () => {
+    const ws = makeWorkspace();
+    const { svc, model } = chatService(wsService([ws]));
+    await svc.listSessions({ projectId: String(PROJECT) }, USER, { workspaceId: String(ws._id) });
+    await svc.listSessions({ projectId: String(PROJECT) }, USER);
+    assert.deepEqual(model.projections, [{ messages: 0 }, undefined]);
+  });
+  await check('T-542: deleting a workspace removes only its IDE agent sessions', async () => {
+    const wsA = makeWorkspace(), wsB = makeWorkspace();
+    const { svc, model } = chatService(wsService([wsA, wsB]));
+    await svc.createSession({ projectId: String(PROJECT) }, USER, 'plain');
+    await svc.createSession({ projectId: String(PROJECT) }, USER, 'a1', { ideAgent: true, workspaceId: String(wsA._id) });
+    await svc.createSession({ projectId: String(PROJECT) }, 'other-user', 'a2', { ideAgent: true, workspaceId: String(wsA._id) });
+    await svc.createSession({ projectId: String(PROJECT) }, USER, 'b', { ideAgent: true, workspaceId: String(wsB._id) });
+    // An update or another entity's delete with the same id must not cascade.
+    await svc.onProjectChange({ projectId: String(PROJECT), entity: 'workspace', action: 'updated', entityId: String(wsA._id) });
+    await svc.onProjectChange({ projectId: String(PROJECT), entity: 'todo', action: 'deleted', entityId: String(wsA._id) });
+    assert.equal(model.store.length, 4);
+    await svc.onProjectChange({ projectId: String(PROJECT), entity: 'workspace', action: 'deleted', entityId: String(wsA._id) });
+    assert.deepEqual(model.store.map((d) => d.title).sort(), ['b', 'plain']);
+  });
+  await check('T-542: a malformed workspace id cascades nothing and does not throw', async () => {
+    const ws = makeWorkspace();
+    const { svc, model } = chatService(wsService([ws]));
+    await svc.createSession({ projectId: String(PROJECT) }, USER, 'a', { ideAgent: true, workspaceId: String(ws._id) });
+    await svc.onProjectChange({ projectId: String(PROJECT), entity: 'workspace', action: 'deleted', entityId: '{"$ne":null}' });
+    assert.equal(model.store.length, 1);
   });
 
   await check('M5: history user -> tool-only assistant -> user replays alternating roles with a tool summary', async () => {

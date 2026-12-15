@@ -141,7 +141,10 @@ export class ChatService implements OnModuleInit {
       filter.ideAgent = { $ne: true };
     }
     if (!options.includeArchived) filter.archived = { $ne: true };
-    let query = this.chatModel.find(filter).sort({ updatedAt: -1 });
+    // The agent panel lists by title and loads one session on demand; the
+    // stored turns (tool output, file text) stay out of the list.
+    const projection = options.workspaceId !== undefined ? { messages: 0 } : undefined;
+    let query = this.chatModel.find(filter, projection).sort({ updatedAt: -1 });
     if (options.offset) query = query.skip(options.offset);
     if (options.limit) query = query.limit(options.limit);
     return query.exec();
@@ -240,9 +243,27 @@ export class ChatService implements OnModuleInit {
     return result.deletedCount ?? 0;
   }
 
+  /**
+   * IDE agent sessions of one workspace (command output, file text). They are
+   * hidden from the ChatDock, so without this they would linger unreachable
+   * once their workspace is gone.
+   */
+  async removeByWorkspace(workspaceId: string): Promise<number> {
+    assertSafeCascadeId(workspaceId, 'workspaceId');
+    const result = await this.chatModel
+      .deleteMany({ workspaceId: new Types.ObjectId(workspaceId), ideAgent: true })
+      .exec();
+    return result.deletedCount ?? 0;
+  }
+
   @OnEvent(PROJECT_CHANGED)
   async onProjectChange(event: ProjectChangeEvent): Promise<void> {
-    if (event.entity !== 'project' || event.action !== 'deleted' || !event.entityId) return;
+    if (event.action !== 'deleted' || !event.entityId) return;
+    if (event.entity === 'workspace') {
+      await this.onWorkspaceDeleted(event.entityId);
+      return;
+    }
+    if (event.entity !== 'project') return;
     try {
       const removed = await this.removeByProject(event.entityId);
       if (removed > 0) {
@@ -252,6 +273,17 @@ export class ChatService implements OnModuleInit {
       this.logger.warn(
         `Cascade delete failed for project ${event.entityId}: ${errorMessage(err)}`,
       );
+    }
+  }
+
+  private async onWorkspaceDeleted(workspaceId: string): Promise<void> {
+    try {
+      const removed = await this.removeByWorkspace(workspaceId);
+      if (removed > 0) {
+        this.logger.log(`Cascade-deleted ${removed} IDE agent session(s) for workspace ${workspaceId}`);
+      }
+    } catch (err: unknown) {
+      this.logger.warn(`Cascade delete failed for workspace ${workspaceId}: ${errorMessage(err)}`);
     }
   }
 

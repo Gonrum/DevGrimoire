@@ -151,7 +151,7 @@ export function useAgentChat(context: AgentChatContext, hooks: AgentChatHooks = 
     let alive = true;
     void (async () => {
       try {
-        const list = await api.chat.listSessions({ projectId, workspaceId });
+        const list = await api.chat.listAgentSessions(projectId, workspaceId);
         const last = list[0];
         const full = last ? await api.chat.getSession(last._id) : null;
         if (alive) setSession(full);
@@ -394,6 +394,32 @@ export function useAgentChat(context: AgentChatContext, hooks: AgentChatHooks = 
     setNotes([]);
   }, []);
 
+  /** Switch to another stored session of this workspace (not while a turn runs). */
+  const openSession = useCallback(async (id: string) => {
+    if (streamRef.current) return;
+    setError(null);
+    try {
+      const full = await api.chat.getSession(id);
+      // A turn started while loading keeps its session.
+      if (streamRef.current) return;
+      setSession(full);
+      setNotes([]);
+    } catch (err) {
+      setError(errorMessage(err, tRef.current('common.error')));
+    }
+  }, []);
+
+  /** Delete a stored session; deleting the open one starts a new conversation. */
+  const deleteSession = useCallback(async (id: string) => {
+    // The running turn still writes to its session; the caller shows the error.
+    if (streamRef.current && session?._id === id) throw new Error(tRef.current('ide.agent.sessionBusy'));
+    await api.chat.deleteSession(id);
+    if (session?._id !== id) return;
+    setSession(null);
+    setError(null);
+    setNotes([]);
+  }, [session]);
+
   return {
     session,
     messages: session?.messages ?? [],
@@ -407,6 +433,8 @@ export function useAgentChat(context: AgentChatContext, hooks: AgentChatHooks = 
     decide,
     stop,
     newConversation,
+    openSession,
+    deleteSession,
     clearError: () => setError(null),
   };
 }
