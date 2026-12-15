@@ -16,6 +16,11 @@
  * 4. SSE keep-alive comments (`: ping`) are not activity: a stream that only
  *    sends those still times out. The progress interval is clamped below the
  *    idle window.
+ * 6. Chat retries (T-559): a turn failing before any output gets up to
+ *    CHAT_ATTEMPTS_PER_ENDPOINT attempts per endpoint, then fails over; no
+ *    retry after a cancel or committed output; the health circuit cannot cut
+ *    the sequence short; a busy endpoint is waited for, not counted; the
+ *    client learns about each retry and the pause keeps the turn alive.
  *
  * Real LlmClient + ChatRunner + StreamRelay + BalancerGateway; `fetch` is a
  * scripted fake. No network, no Redis. Loads from dist/ (run `npm run build`).
@@ -42,12 +47,16 @@ process.env.LLM_PROGRESS_INTERVAL_MS = '50';
 // Pre-first-byte limit for this check (read at call time by ChatRunner.run).
 const FIRST_TOKEN_MS = 1500;
 process.env.LLM_FIRST_TOKEN_TIMEOUT_MS = String(FIRST_TOKEN_MS);
+// Pause between chat retries (read at call time by the processor).
+process.env.LLM_CHAT_RETRY_DELAY_MS = '20';
 
 const { LlmClient } = loadCompiled('balancer/llm-client.service.js');
 const { ChatRunner } = loadCompiled('balancer/chat-runner.service.js');
 const { StreamRelay } = loadCompiled('balancer/stream-relay.service.js');
 const { BalancerGateway } = loadCompiled('balancer/balancer-gateway.service.js');
-const { GatewayProcessor } = loadCompiled('balancer/gateway.processor.js');
+const { GatewayProcessor, CHAT_ATTEMPTS_PER_ENDPOINT } = loadCompiled('balancer/gateway.processor.js');
+const { EndpointAllocator } = loadCompiled('balancer/endpoint-allocator.service.js');
+const { LlmHealthService } = loadCompiled('balancer/llm-health.service.js');
 const { progressIntervalMs } = loadCompiled('balancer/chat-runner.service.js');
 
 const enc = new TextEncoder();
@@ -421,7 +430,11 @@ async function noFailoverAfterCancel() {
 function healthAndUsageHarness(run) {
   const relay = new StreamRelay();
   const slot = { id: 'a', provider: 'openai-compatible', baseUrl: 'http://a', model: 'm', timeoutMs: 1 };
-  const allocator = { acquire: async (_p, f) => (f && f.exclude && f.exclude.has('a') ? null : slot), release() {} };
+  const allocator = {
+    acquire: async (_p, f) => (f && f.exclude && f.exclude.has('a') ? null : slot),
+    acquireEndpoint: async () => slot,
+    release() {},
+  };
   const health = { success: 0, failure: 0, recordSuccess() { this.success += 1; }, recordFailure() { this.failure += 1; } };
   const usage = [];
   const proc = new GatewayProcessor(allocator, { getDecryptedApiKey: async () => null }, {}, health, { record: async (r) => { usage.push(r.status); } }, relay, { run: (jobId) => run(relay, jobId) });
@@ -460,8 +473,195 @@ async function realErrorStillCounts() {
   const { relay, health, usage, proc } = healthAndUsageHarness(async () => { throw new Error('provider 500'); });
   relay.subscribe('job-r').subscribe({ next: () => {} });
   await proc.process({ id: 'job-r', token: 't', timestamp: Date.now(), data: { purpose: 'chat', payload: {} } });
-  assert.equal(health.failure, 1, 'a real provider error no longer counts');
-  assert.deepEqual(usage, ['error']);
+  // One failure per attempt (T-559: three attempts on the only endpoint).
+  assert.equal(health.failure, CHAT_ATTEMPTS_PER_ENDPOINT, 'a real provider error no longer counts');
+  assert.deepEqual(usage, Array(CHAT_ATTEMPTS_PER_ENDPOINT).fill('error'));
+}
+
+// ---------- T-559: chat retries ----------
+
+const SLOT_DEF = (id) => ({ id, provider: 'openai-compatible', baseUrl: `http://${id}`, model: 'm', concurrency: 1, timeoutMs: 1, visionCapable: false });
+
+/**
+ * Real EndpointAllocator + LlmHealthService over a fake registry; `run(relay,
+ * jobId, slot, n)` plays the runner (n = 1-based call number).
+ */
+function retryHarness(run, ids = ['a'], health = new LlmHealthService()) {
+  const relay = new StreamRelay();
+  const endpoints = { listForPool: async () => ids.map(SLOT_DEF), getDecryptedApiKey: async () => null };
+  const allocator = new EndpointAllocator(endpoints, health);
+  const runs = [];
+  const usage = [];
+  const chatRunner = { run: async (jobId, slot) => { runs.push(slot.id); return run(relay, jobId, slot, runs.length); } };
+  const proc = new GatewayProcessor(allocator, endpoints, {}, health, { record: async (r) => { usage.push(r.status); } }, relay, chatRunner);
+  const events = [];
+  const subscribe = (jobId, onEvent) => relay.subscribe(jobId).subscribe({ next: (e) => { events.push(e); onEvent?.(e); } });
+  const processJob = (jobId, purpose = 'chat') => proc.process({ id: jobId, token: 't', timestamp: Date.now(), data: { purpose, payload: {} } });
+  return { relay, allocator, health, runs, usage, events, subscribe, processJob };
+}
+const retriesOf = (events) => events.filter((e) => e.type === 'retry');
+
+async function threeAttemptsThenError() {
+  const h = retryHarness(async (_r, _j, _s, n) => { throw new Error(`no response ${n}`); });
+  h.subscribe('job-3');
+  await h.processJob('job-3');
+  assert.equal(CHAT_ATTEMPTS_PER_ENDPOINT, 3);
+  assert.deepEqual(h.runs, ['a', 'a', 'a'], 'three attempts on the only endpoint');
+  assert.deepEqual(retriesOf(h.events).map((e) => [e.attempt, e.maxAttempts, e.failover]), [[2, 3, false], [3, 3, false]]);
+  assert.equal(retriesOf(h.events)[0].reason, 'no response 1');
+  const errors = h.events.filter((e) => e.type === 'error');
+  assert.equal(errors.length, 1, 'exactly one final error');
+  assert.equal(errors[0].status, 502);
+  assert.equal(errors[0].message, 'no response 3', 'the final error is the last attempt\'s');
+  assert.deepEqual(h.usage, ['error', 'error', 'error']);
+  assert.equal(h.allocator.inFlight('a'), 0, 'every slot released');
+}
+
+async function successOnSecondAttempt() {
+  const h = retryHarness(async (r, jobId, _s, n) => {
+    if (n === 1) throw new Error('first byte timeout');
+    r.publish(jobId, { type: 'chat_event', event: { type: 'content', delta: 'hi' } });
+    r.publish(jobId, { type: 'done', usage: {} });
+  });
+  h.subscribe('job-2');
+  await h.processJob('job-2');
+  assert.deepEqual(h.runs, ['a', 'a']);
+  assert.equal(retriesOf(h.events).length, 1);
+  assert.ok(!h.events.some((e) => e.type === 'error'), JSON.stringify(h.events));
+  assert.ok(h.events.some((e) => e.type === 'done'));
+  assert.deepEqual(h.usage, ['error', 'ok']);
+  assert.equal(h.health.isHealthy('a'), true);
+  assert.equal(h.allocator.inFlight('a'), 0);
+}
+
+async function noRetryAfterCancelDuringPause() {
+  process.env.LLM_CHAT_RETRY_DELAY_MS = '300';
+  try {
+    const h = retryHarness(async () => { throw new Error('provider 500'); });
+    // The client goes away while the retry pause runs.
+    h.subscribe('job-p', (e) => { if (e.type === 'retry') h.relay.cancel('job-p'); });
+    const t0 = Date.now();
+    await h.processJob('job-p');
+    assert.deepEqual(h.runs, ['a'], 'no attempt after the cancel');
+    assert.ok(Date.now() - t0 < 1000, 'the pause ends early on cancel');
+    assert.ok(h.events.some((e) => e.type === 'error' && e.status === 499), JSON.stringify(h.events));
+  } finally {
+    process.env.LLM_CHAT_RETRY_DELAY_MS = '20';
+  }
+}
+
+async function noRetryAfterCancelledAttempt() {
+  const h = retryHarness(async (r, jobId) => { r.cancel(jobId); throw new Error('aborted'); });
+  h.subscribe('job-ca');
+  await h.processJob('job-ca');
+  assert.deepEqual(h.runs, ['a']);
+  assert.equal(retriesOf(h.events).length, 0);
+}
+
+async function noRetryAfterCommittedOutput() {
+  const h = retryHarness(async (r, jobId) => {
+    r.publish(jobId, { type: 'chat_event', event: { type: 'content', delta: 'half' } });
+    const e = new Error('socket hang up');
+    e.committed = true;
+    throw e;
+  });
+  h.subscribe('job-co');
+  await h.processJob('job-co');
+  assert.deepEqual(h.runs, ['a'], 'streamed output must not be repeated');
+  assert.equal(retriesOf(h.events).length, 0);
+  assert.ok(h.events.some((e) => e.type === 'error' && e.status === 502));
+}
+
+async function healthCircuitDoesNotCutSequence() {
+  const health = new LlmHealthService();
+  // Two failures from other jobs: this job's first failure opens the circuit.
+  health.recordFailure('a');
+  health.recordFailure('a');
+  const h = retryHarness(async (r, jobId, _s, n) => {
+    if (n < 3) throw new Error(`down ${n}`);
+    r.publish(jobId, { type: 'done', usage: {} });
+  }, ['a'], health);
+  h.subscribe('job-h');
+  await h.processJob('job-h');
+  assert.deepEqual(h.runs, ['a', 'a', 'a'], 'an open circuit must not end the job\'s own retries');
+  assert.ok(h.events.some((e) => e.type === 'done'));
+  assert.equal(health.isHealthy('a'), true, 'the success closes the circuit again');
+  assert.equal(h.allocator.inFlight('a'), 0);
+}
+
+async function failoverAfterThreeAttempts() {
+  const h = retryHarness(async (r, jobId, slot) => {
+    if (slot.id === 'a') throw new Error('a is down');
+    r.publish(jobId, { type: 'done', usage: {} });
+  }, ['a', 'b']);
+  h.subscribe('job-fo');
+  await h.processJob('job-fo');
+  assert.deepEqual(h.runs, ['a', 'a', 'a', 'b']);
+  assert.deepEqual(retriesOf(h.events).map((e) => [e.attempt, e.failover]), [[2, false], [3, false], [1, true]]);
+  assert.ok(h.events.some((e) => e.type === 'done'));
+}
+
+async function embeddingStaysSingleAttempt() {
+  // Embedding goes through client.embed, not the chat runner.
+  const relay = new StreamRelay();
+  const endpoints = { listForPool: async () => [SLOT_DEF('a')], getDecryptedApiKey: async () => null };
+  const health = new LlmHealthService();
+  let calls = 0;
+  const client = { embed: async () => { calls += 1; throw new Error('embed down'); } };
+  const p = new GatewayProcessor(new EndpointAllocator(endpoints, health), endpoints, client, health, { record: async () => {} }, relay, {});
+  const events = [];
+  relay.subscribe('job-emb').subscribe({ next: (e) => events.push(e) });
+  await p.process({ id: 'job-emb', token: 't', timestamp: Date.now(), data: { purpose: 'embedding', payload: { text: 'x' } } });
+  assert.equal(calls, 1, 'embedding keeps one attempt per endpoint');
+  assert.equal(retriesOf(events).length, 0);
+  assert.ok(events.some((e) => e.type === 'error' && e.status === 502));
+}
+
+async function busyEndpointIsWaitedFor() {
+  let heldUntil = 0;
+  const h = retryHarness(async (r, jobId, _s, n) => {
+    if (n === 1) throw new Error('first try failed');
+    r.publish(jobId, { type: 'done', usage: {} });
+  });
+  // Another job takes the only slot right after the release, for 300 ms.
+  h.subscribe('job-b', (e) => {
+    if (e.type !== 'retry') return;
+    void h.allocator.acquireEndpoint('chat', 'a').then((slot) => {
+      assert.equal(typeof slot, 'object', 'the slot must be free after the failed attempt');
+      heldUntil = Date.now() + 300;
+      setTimeout(() => h.allocator.release('a'), 300);
+    });
+  });
+  await h.processJob('job-b');
+  assert.deepEqual(h.runs, ['a', 'a']);
+  assert.ok(Date.now() >= heldUntil, 'the retry waited for the busy slot');
+  assert.deepEqual(h.usage, ['error', 'ok'], 'waiting for a busy slot is not a failure');
+  assert.ok(h.events.some((e) => e.type === 'done'));
+  assert.equal(h.allocator.inFlight('a'), 0);
+}
+
+async function retryReachesClientAndPauseStaysAlive() {
+  // Pause longer than the gateway idle window: only the processor's own
+  // liveness keeps the turn open.
+  process.env.LLM_CHAT_RETRY_DELAY_MS = String(IDLE_MS * 2);
+  try {
+    const h = retryHarness(async (r, jobId, _s, n) => {
+      if (n === 1) throw new Error('no response from model within 290 s');
+      r.publish(jobId, { type: 'chat_event', event: { type: 'content', delta: 'hi' } });
+      r.publish(jobId, { type: 'done', usage: {} });
+    });
+    let n = 0;
+    const queue = { enqueue: async () => { const id = `job-g${++n}`; setImmediate(() => { void h.processJob(id); }); return id; } };
+    const gateway = new BalancerGateway(queue, h.relay, {}, {}, {});
+    const retries = [];
+    const events = [];
+    for await (const ev of gateway.runChat({ withTools: true, messages: MESSAGES, tools: TOOLS, temperature: 0, maxTokens: 100, onRetry: (i) => retries.push(i) })) events.push(ev);
+    assert.deepEqual(retries, [{ attempt: 2, maxAttempts: 3, reason: 'no response from model within 290 s', failover: false }]);
+    assert.ok(events.some((e) => e.type === 'content' && e.delta === 'hi'), JSON.stringify(events));
+    assert.ok(!events.some((e) => e.type === 'retry'), 'retry is reported via onRetry, not as a model event');
+  } finally {
+    process.env.LLM_CHAT_RETRY_DELAY_MS = '20';
+  }
 }
 
 async function okTurnStillCounts() {
@@ -478,6 +678,16 @@ async function okTurnStillCounts() {
     ['an error coinciding with a cancel does not mark the endpoint down (T-544)', errorWithCancelDoesNotMarkDown],
     ['a real provider error still counts against the endpoint', realErrorStillCounts],
     ['a normal turn still counts as ok', okTurnStillCounts],
+    ['chat: three attempts on the endpoint, then the error (T-559)', threeAttemptsThenError],
+    ['chat: success on the second attempt (T-559)', successOnSecondAttempt],
+    ['chat: no retry once the client cancels during the pause (T-559)', noRetryAfterCancelDuringPause],
+    ['chat: no retry after a cancelled attempt (T-559)', noRetryAfterCancelledAttempt],
+    ['chat: no retry after committed output (T-559)', noRetryAfterCommittedOutput],
+    ['chat: an open health circuit does not cut the retries short (T-559)', healthCircuitDoesNotCutSequence],
+    ['chat: failover to the next endpoint after three attempts (T-559)', failoverAfterThreeAttempts],
+    ['embedding keeps a single attempt per endpoint (T-559)', embeddingStaysSingleAttempt],
+    ['chat: a busy endpoint is waited for on retry, not counted (T-559)', busyEndpointIsWaitedFor],
+    ['chat: the client sees the retry and the pause outlives the idle window (T-559)', retryReachesClientAndPauseStaysAlive],
     ['openai tool call streaming longer than the idle window', () => slowToolCallDoesNotIdleOut('openai-compatible', openAiToolChunks(20))],
     ['anthropic tool call streaming longer than the idle window', () => slowToolCallDoesNotIdleOut('anthropic', anthropicToolChunks(20))],
     ['cancel aborts the upstream request and frees the worker', cancelAbortsUpstream],

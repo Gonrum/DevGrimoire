@@ -12,6 +12,8 @@
  *   to the place's project
  * - MCP chat_send / chat_get refuse dock sessions
  * - legacy project sessions and IDE agent sessions behave as before
+ * - resending the question of a failed turn does not store it twice; worker
+ *   retries reach the client as SSE `retry` (T-559)
  *
  * Drives `ChatController` with fakes (LLM, context, chat service, attachments)
  * and the real `ChatToolsService.execute` routing (dispatch stubbed).
@@ -99,10 +101,15 @@ function makeEnv(opts = {}) {
       enabled: true, toolsEnabled: opts.toolsEnabled ?? true, topK: 3, historyLimit: 10, toolsMaxIterations: 5,
       temperature: 0.2, maxTokens: 100, toolsAllowlist: allowlist,
     }),
-    async *streamChatWithTools(conversation, toolDefs) {
+    async *streamChatWithTools(_conversation, toolDefs, options) {
       llmCalls.push({ tools: toolDefs.map((t) => t.function.name) });
       const round = rounds.shift() ?? [{ type: 'content', delta: 'fertig' }, { type: 'finish', reason: 'stop' }];
-      for (const ev of round) yield ev;
+      for (const ev of round) {
+        // Test-only markers: a failing turn, a worker retry notice (T-559).
+        if (ev.throw) throw new Error(ev.throw);
+        if (ev.retry) { options.onRetry(ev.retry); continue; }
+        yield ev;
+      }
     },
     async *streamChat() {
       llmCalls.push({ tools: [] });
@@ -113,7 +120,7 @@ function makeEnv(opts = {}) {
   const contextCalls = [];
   const context = {
     build: async (owner, content, history, o) => {
-      contextCalls.push({ owner, content, place: o.place, attachments: o.attachments });
+      contextCalls.push({ owner, content, place: o.place, attachments: o.attachments, history });
       return { systemPrompt: 'sys', messages: [{ role: 'user', content }], contextRefs: [], images: undefined };
     },
     placeLookup: () => ({
@@ -539,6 +546,36 @@ async function main() {
     mcpTools.registerMcpTools(server, services);
     return (name, args) => asActor(() => callHandler({ params: { name, arguments: args } }));
   }
+
+  await check('resending the question of a failed turn stores it once (T-559)', async () => {
+    const env = makeEnv({ rounds: [[{ throw: 'no response from model within 290 s' }]] });
+    const failed = await send(env, { content: 'Wie geht das?', place: { projectId: A } });
+    assert.equal(ofType(failed, 'error').length, 1, JSON.stringify(failed.events));
+    const retried = await send(env, { content: 'Wie geht das?', place: { projectId: A } });
+    assert.equal(ofType(retried, 'done').length, 1, JSON.stringify(retried.events));
+    assert.deepEqual(env.session.messages.map((m) => [m.role, m.content]), [['user', 'Wie geht das?'], ['assistant', 'fertig']]);
+    // The retried turn sees the question once, as the current message: not in its history.
+    assert.deepEqual(env.contextCalls[1].history.map((m) => m.content), []);
+  });
+
+  await check('a different question, another place, or a repeat after an answer is stored again (T-559)', async () => {
+    const env = makeEnv({ rounds: [[{ throw: 'down' }], [{ throw: 'down' }]] });
+    await send(env, { content: 'q1', place: { projectId: A } });
+    await send(env, { content: 'q2', place: { projectId: A } });
+    await send(env, { content: 'q2', place: { projectId: B } });
+    await send(env, { content: 'q2', place: { projectId: B } });
+    assert.deepEqual(env.session.messages.map((m) => [m.role, m.content]), [
+      ['user', 'q1'], ['user', 'q2'], ['user', 'q2'], ['assistant', 'fertig'], ['user', 'q2'], ['assistant', 'fertig'],
+    ]);
+  });
+
+  await check('a worker retry reaches the client as SSE retry (T-559)', async () => {
+    const info = { attempt: 2, maxAttempts: 3, reason: 'first byte timeout', failover: false };
+    const env = makeEnv({ rounds: [[{ retry: info }, { type: 'content', delta: 'ok' }, { type: 'finish', reason: 'stop' }]] });
+    const res = await send(env, { place: { projectId: A } });
+    assert.deepEqual(ofType(res, 'retry'), [{ type: 'retry', ...info }]);
+    assert.equal(ofType(res, 'done').length, 1);
+  });
 
   await check('MCP chat_send / chat_get refuse dock sessions', async () => {
     const env = makeEnv();

@@ -65,6 +65,7 @@ import { MinioService } from '../minio/minio.service';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { UserRole } from '../auth/schemas/user.schema';
 import { onClientDisconnect } from './client-disconnect';
+import { repeatsUnansweredQuestion } from './repeated-question';
 import {
   CreateChatSessionDto,
   ExecuteChatToolDto,
@@ -922,9 +923,10 @@ export class ChatController {
     }
 
     const userPlace = toMessagePlace(turn.place);
-    const inputs: Array<Parameters<ChatService['appendMessage']>[1]> = [
-      { role: 'user', content: dto.userContent, attachments: userAttachmentRefs, ...(userPlace ? { place: userPlace } : {}) },
-    ];
+    const userMessage = { role: 'user' as const, content: dto.userContent, attachments: userAttachmentRefs, ...(userPlace ? { place: userPlace } : {}) };
+    // Same as sendMessage: a resent unanswered question is not stored twice (T-559).
+    const inputs: Array<Parameters<ChatService['appendMessage']>[1]> =
+      repeatsUnansweredQuestion(session.messages, userMessage) ? [] : [userMessage];
     if (dto.assistantContent && dto.assistantContent.trim()) {
       inputs.push({
         role: 'assistant',
@@ -1094,13 +1096,18 @@ export class ChatController {
 
     const isFirstQuestion = !session.messages.some((m) => m.role === 'user');
     const userPlace = toMessagePlace(turn.place);
-    await this.chatService.appendMessage(id, {
-      role: 'user',
+    const userMessage = {
+      role: 'user' as const,
       content: dto.content,
       attachments: attachmentRefs.length > 0 ? attachmentRefs : undefined,
       codeRefs: codeRefs.length > 0 ? codeRefs : undefined,
       ...(userPlace ? { place: userPlace } : {}),
-    }, userId);
+    };
+    // Resending the question of a turn that produced no answer retries that
+    // turn: the stored question is reused instead of stored twice (T-559).
+    if (!repeatsUnansweredQuestion(session.messages, userMessage)) {
+      await this.chatService.appendMessage(id, userMessage, userId);
+    }
     if (isFirstQuestion && isDockSession(session)) await this.autoTitleQuietly(id, dto.content);
 
     const afterUser = await this.chatService.findById(id, userId);
@@ -1213,6 +1220,7 @@ export class ChatController {
           signal: abort.signal,
           images: built.images,
           onEndpointSelected,
+          onRetry: (info) => send({ type: 'retry', ...info }),
         })) {
           if (abort.signal.aborted) break;
           if (firstTokenMs === null) firstTokenMs = Date.now();
@@ -1663,6 +1671,8 @@ export class ChatController {
           signal: p.abort.signal,
           images: imagesForIteration,
           onEndpointSelected: p.onEndpointSelected,
+          // The worker retries a turn that failed before any output (T-559).
+          onRetry: (info) => p.send({ type: 'retry', ...info }),
         })) {
           if (p.abort.signal.aborted) break;
           if (event.type === 'content') {

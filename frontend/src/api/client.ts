@@ -2285,6 +2285,8 @@ export interface ChatStreamHandlers {
   /** An IDE agent tool changed these workspace paths (`'.'` = anything). */
   onWorkspaceChanged?: (paths: string[]) => void;
   onStatus?: (status: { phase: string; name?: string; state?: string }) => void;
+  /** The server retries the turn after a failure without output (T-559). */
+  onRetry?: (retry: ChatRetryInfo) => void;
   onMetrics?: (metrics: ChatResponseMetrics) => void;
   onDone?: (reason?: string) => void;
   onError?: (message: string) => void;
@@ -2360,6 +2362,14 @@ async function consumeChatStream(res: Response, handlers: ChatStreamHandlers): P
           else if (event.type === 'workspace_changed') handlers.onWorkspaceChanged?.(event.paths);
           else if (event.type === 'status') handlers.onStatus?.({ phase: event.phase, name: event.name, state: event.state });
           else if (event.type === 'tool_status') handlers.onStatus?.({ phase: event.phase ?? 'tool_call', name: event.name, state: event.state });
+          else if (event.type === 'retry') {
+            handlers.onRetry?.({
+              attempt: event.attempt,
+              maxAttempts: event.maxAttempts,
+              reason: event.reason,
+              failover: event.failover === true,
+            });
+          }
           else if (event.type === 'metrics') {
             // Felder explizit übernehmen statt `type` per Rest-Destructuring
             // wegzuwerfen — dann bleibt keine ungenutzte Variable übrig.
@@ -4405,9 +4415,21 @@ export type ChatStreamEvent =
   | { type: 'workspace_changed'; paths: string[] }
   | { type: 'status'; phase: string; name?: string; state?: string }
   | { type: 'tool_status'; phase?: string; name?: string; state?: string }
+  | { type: 'retry'; attempt: number; maxAttempts: number; reason: string; failover?: boolean }
   | ({ type: 'metrics' } & ChatResponseMetrics)
   | { type: 'done'; reason?: string }
   | { type: 'error'; message: string };
+
+/** A server-side retry of a chat turn (SSE `retry`, T-559). */
+export interface ChatRetryInfo {
+  /** Attempt about to start on the current endpoint, 1-based. */
+  attempt: number;
+  maxAttempts: number;
+  /** Error of the failed attempt. */
+  reason: string;
+  /** The next attempt runs on another endpoint. */
+  failover: boolean;
+}
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant';

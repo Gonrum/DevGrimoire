@@ -32,6 +32,29 @@ export class EndpointAllocator {
   }
 
   /**
+   * Lease a slot on ONE given endpoint for a retry of the same job (T-559).
+   *
+   * Skips the health check on purpose: the job's own earlier attempts (or
+   * other jobs) may have opened the circuit, but this job is already bound to
+   * the endpoint until its attempts are used up. Concurrency still applies:
+   * `busy` means wait and ask again, `gone` means the endpoint left the pool
+   * (disabled, deleted, no longer vision-capable) and the job moves on.
+   */
+  async acquireEndpoint(
+    purpose: LlmPurpose,
+    id: string,
+    filter?: { requireVision?: boolean },
+  ): Promise<Slot | 'busy' | 'gone'> {
+    const pool = await this.endpoints.listForPool(purpose, filter);
+    const e = pool.find((candidate) => candidate.id === id);
+    if (!e) return 'gone';
+    const used = this.inUse.get(e.id) ?? 0;
+    if (used >= e.concurrency) return 'busy';
+    this.inUse.set(e.id, used + 1);
+    return { id: e.id, provider: e.provider, baseUrl: e.baseUrl, model: e.model, timeoutMs: e.timeoutMs };
+  }
+
+  /**
    * Gibt es überhaupt einen Kandidaten (aktiviert, gesund, nicht ausgeschlossen),
    * auch wenn er gerade ausgelastet ist? Unterscheidet „alles belegt" (warten)
    * von „kein Ersatz vorhanden" (sofort scheitern).

@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { firstValueFrom, filter, timeout } from 'rxjs';
 import { LlmQueueService } from './llm-queue.service';
 import { StreamRelay } from './stream-relay.service';
-import { RelayEvent, Slot, LlmProviderKind } from './balancer.types';
+import { ChatRetryInfo, RelayEvent, Slot, LlmProviderKind } from './balancer.types';
 import { EndpointAllocator } from './endpoint-allocator.service';
 import { LlmEndpointsService } from './llm-endpoints.service';
 import { LlmHealthService } from './llm-health.service';
@@ -19,6 +19,11 @@ export interface ChatRunInput {
   images?: { data: string; mediaType: string }[];
   requireVision?: boolean;
   signal?: AbortSignal;
+  /**
+   * Called when the worker retries the turn after a failure without output
+   * (T-559). Not a stream event: the chat loop's events stay model output.
+   */
+  onRetry?: (info: ChatRetryInfo) => void;
   /**
    * Reserved for future endpoint-attribution reporting. Endpoint selection
    * happens inside the worker (allocator), so this is currently NOT invoked;
@@ -215,6 +220,8 @@ export class BalancerGateway {
           return;
         } else if (ev.type === 'error') {
           throw new Error(ev.message);
+        } else if (ev.type === 'retry') {
+          input.onRetry?.({ attempt: ev.attempt, maxAttempts: ev.maxAttempts, reason: ev.reason, failover: ev.failover });
         }
         // 'progress' only re-arms the idle timer (it woke us); 'result' /
         // 'cancel' are not expected on the chat path. Ignore all three.

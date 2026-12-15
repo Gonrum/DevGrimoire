@@ -1,14 +1,14 @@
 import { Logger } from '@nestjs/common';
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { DelayedError, Job } from 'bullmq';
-import { BALANCER_QUEUE, GatewayJobData, ZERO_USAGE } from './balancer.types';
+import { BALANCER_QUEUE, GatewayJobData, LlmPurpose, Slot, ZERO_USAGE } from './balancer.types';
 import { EndpointAllocator } from './endpoint-allocator.service';
 import { LlmEndpointsService } from './llm-endpoints.service';
 import { LlmClient } from './llm-client.service';
 import { LlmHealthService } from './llm-health.service';
 import { LlmUsageService } from './llm-usage.service';
 import { StreamRelay } from './stream-relay.service';
-import { ChatRunner, hasCommittedOutput, readChatJobPayload } from './chat-runner.service';
+import { ChatRunner, hasCommittedOutput, progressIntervalMs, readChatJobPayload } from './chat-runner.service';
 import { errorMessage } from '../common/narrow';
 
 /**
@@ -20,6 +20,31 @@ const MAX_QUEUE_WAIT_MS = (() => {
   const n = Number(process.env.POOL_WAIT_TIMEOUT_MS);
   return (Number.isFinite(n) && n > 0 ? n : 120_000) + 30_000;
 })();
+
+/**
+ * Attempts per endpoint for a chat turn that fails before any output (T-559):
+ * a local model that is still loading often answers on the next try. After
+ * the last attempt the job fails over to the next endpoint (again with this
+ * many attempts). Embedding and workflow keep one attempt per endpoint.
+ */
+export const CHAT_ATTEMPTS_PER_ENDPOINT = 3;
+
+/**
+ * Pause before a chat retry on the same endpoint. LLM_CHAT_RETRY_DELAY_MS,
+ * default 3 s; 0 is allowed (checks), anything non-numeric or negative falls
+ * back to the default.
+ */
+export function chatRetryDelayMs(): number {
+  const raw = process.env.LLM_CHAT_RETRY_DELAY_MS;
+  if (raw === undefined || raw.trim() === '') return 3_000;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : 3_000;
+}
+
+/** Poll step while pausing or waiting for the endpoint's slot during a retry. */
+const RETRY_POLL_MS = 250;
+
+const sleep = (ms: number): Promise<void> => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
 
 @Processor(BALANCER_QUEUE, { concurrency: 16 })
 export class GatewayProcessor extends WorkerHost {
@@ -44,6 +69,56 @@ export class GatewayProcessor extends WorkerHost {
     }
   }
 
+  /**
+   * Liveness during a retry pause or slot wait: no runner is active, so the
+   * processor itself keeps the gateway's idle timer (POOL_WAIT_TIMEOUT_MS)
+   * from firing. Returns a tick function; each tick sends at most one
+   * `progress` per interval.
+   */
+  private liveness(jobId: string): () => void {
+    let lastAt = Date.now();
+    return () => {
+      if (Date.now() - lastAt < progressIntervalMs()) return;
+      lastAt = Date.now();
+      this.relay.publish(jobId, { type: 'progress' });
+    };
+  }
+
+  /** Waits `ms` while keeping the turn alive; false as soon as the client cancels. */
+  private async pauseAlive(jobId: string, ms: number, tick: () => void): Promise<boolean> {
+    const until = Date.now() + ms;
+    for (;;) {
+      if (this.relay.isCancelled(jobId)) return false;
+      const left = until - Date.now();
+      if (left <= 0) return true;
+      await sleep(Math.min(RETRY_POLL_MS, left));
+      tick();
+    }
+  }
+
+  /**
+   * Leases the endpoint of the previous attempt again (T-559). The health
+   * check is bypassed (see `acquireEndpoint`); a full endpoint is waited for
+   * like a full pool, bounded by MAX_QUEUE_WAIT_MS. Null when the client
+   * cancelled, the endpoint left the pool, or the wait ran out.
+   */
+  private async reacquire(
+    jobId: string,
+    purpose: LlmPurpose,
+    endpointId: string,
+    requireVision: boolean | undefined,
+    tick: () => void,
+  ): Promise<Slot | null> {
+    const deadline = Date.now() + MAX_QUEUE_WAIT_MS;
+    for (;;) {
+      if (this.relay.isCancelled(jobId)) return null;
+      const r = await this.allocator.acquireEndpoint(purpose, endpointId, { requireVision });
+      if (r !== 'busy' && r !== 'gone') return r;
+      if (r === 'gone' || Date.now() >= deadline) return null;
+      if (!(await this.pauseAlive(jobId, RETRY_POLL_MS, tick))) return null;
+    }
+  }
+
   async process(job: Job<GatewayJobData>): Promise<void> {
     const jobId = String(job.id);
     const { purpose, requireVision } = job.data;
@@ -53,9 +128,31 @@ export class GatewayProcessor extends WorkerHost {
     const token = job.token;
     const tried = new Set<string>();
     let lastErrMessage: string | null = null;
+    const maxAttempts = purpose === 'chat' ? CHAT_ATTEMPTS_PER_ENDPOINT : 1;
+    /** Planned retry on the endpoint that just failed (chat only). */
+    let retry: { endpointId: string; attempt: number } | null = null;
+    const tick = this.liveness(jobId);
+    const publishCancelled = (): void => {
+      this.relay.publish(jobId, { type: 'error', status: 499, message: `abgebrochen: ${lastErrMessage ?? 'retry'}` });
+    };
 
     for (;;) {
-      const slot = await this.allocator.acquire(purpose, { requireVision, exclude: tried });
+      let slot: Slot | null;
+      let attempt = 1;
+      if (retry) {
+        const planned: { endpointId: string; attempt: number } = retry;
+        retry = null;
+        slot = await this.reacquire(jobId, purpose, planned.endpointId, requireVision, tick);
+        if (!slot) {
+          if (this.relay.isCancelled(jobId)) { publishCancelled(); return; }
+          // The endpoint left the pool or stayed full: give up on it, not a health failure.
+          tried.add(planned.endpointId);
+          continue;
+        }
+        attempt = planned.attempt;
+      } else {
+        slot = await this.allocator.acquire(purpose, { requireVision, exclude: tried });
+      }
       if (!slot) {
         if (tried.size === 0) {
           // Nothing free & healthy right now (all busy / unhealthy / none) → wait.
@@ -80,6 +177,10 @@ export class GatewayProcessor extends WorkerHost {
           throw new DelayedError();
         }
         break; // Tried every free healthy endpoint this request; all failed.
+      }
+      if (purpose === 'chat' && attempt === 1 && lastErrMessage !== null) {
+        // Failover: the previous endpoint used up its attempts.
+        this.relay.publish(jobId, { type: 'retry', attempt: 1, maxAttempts, reason: lastErrMessage, failover: true });
       }
       const startedAt = Date.now();
       try {
@@ -141,6 +242,18 @@ export class GatewayProcessor extends WorkerHost {
         if (hasCommittedOutput(err)) {
           this.relay.publish(jobId, { type: 'error', status: 502, message: lastErrMessage });
           return;
+        }
+        if (attempt < maxAttempts) {
+          // Same endpoint again after a short pause (T-559). Every failed
+          // attempt counts for the health circuit above; the retry itself
+          // bypasses it (`reacquire`), so the circuit protects other jobs
+          // without cutting this job's sequence short.
+          this.relay.publish(jobId, {
+            type: 'retry', attempt: attempt + 1, maxAttempts, reason: lastErrMessage, failover: false,
+          });
+          if (!(await this.pauseAlive(jobId, chatRetryDelayMs(), tick))) { publishCancelled(); return; }
+          retry = { endpointId: slot.id, attempt: attempt + 1 };
+          continue;
         }
         tried.add(slot.id);
         // loop → next free healthy endpoint

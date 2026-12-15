@@ -9,6 +9,7 @@ import {
   ChatMessage,
   ChatMineSession,
   ChatResponseMetrics,
+  ChatRetryInfo,
   ChatSession,
   ChatStreamHandlers,
   ChatToolCallRecord,
@@ -64,6 +65,8 @@ interface StreamingState {
   phase: StreamingPhase;
   activeToolName?: string;
   metrics?: ChatResponseMetrics;
+  /** The server is retrying the turn (T-559); cleared by the first output. */
+  retry?: ChatRetryInfo;
   /** Browser-mode timestamps so we can build metrics locally on persist. */
   browserStartMs?: number;
   browserFirstTokenMs?: number;
@@ -111,6 +114,19 @@ function ChatAttachmentImage({ src, alt }: { src: string; alt: string }) {
 
 function isImageFile(file: File): boolean {
   return file.type.startsWith('image/');
+}
+
+/**
+ * Resending the question of a turn that got no answer retries that turn: the
+ * server does not store it again (T-559), so the dock does not show it twice
+ * either. Mirrors `repeatsUnansweredQuestion` in the backend.
+ */
+function repeatsUnansweredQuestion(messages: ChatMessage[], next: ChatMessage): boolean {
+  const last = messages[messages.length - 1];
+  if (!last || last.role !== 'user' || last.content !== next.content) return false;
+  const ids = (m: ChatMessage) => (m.attachments ?? []).map((a) => a.attachmentId).join('\n');
+  const place = (m: ChatMessage) => `${m.place?.projectId ?? ''}|${m.place?.customerId ?? ''}`;
+  return ids(last) === ids(next) && place(last) === place(next);
 }
 
 function streamingStatusKey(phase: StreamingPhase): string {
@@ -728,12 +744,16 @@ export default function ChatDock() {
           const phase = optionOr(status.phase, STREAMING_PHASES, 'thinking');
           setStreaming((s) => s ? { ...s, phase, activeToolName: status.name } : s);
         },
+        onRetry: (retry) => {
+          setStreaming((s) => s ? { ...s, retry } : s);
+        },
         onToken: (token) => {
-          setStreaming((s) => s ? { ...s, content: s.content + token, phase: 'responding', activeToolName: undefined } : s);
+          setStreaming((s) => s ? { ...s, content: s.content + token, phase: 'responding', activeToolName: undefined, retry: undefined } : s);
         },
         onToolCall: (call) => {
           setStreaming((s) => s ? {
             ...s,
+            retry: undefined,
             phase: 'tool_call',
             activeToolName: call.name,
             toolCalls: [...s.toolCalls, { id: call.id, name: call.name, arguments: call.arguments }],
@@ -1133,7 +1153,9 @@ export default function ChatDock() {
       attachments: attachmentRefsForUi,
       ...(messagePlace ? { place: messagePlace } : {}),
     };
-    setSession((prev) => prev ? { ...prev, messages: [...prev.messages, userMsg] } : prev);
+    setSession((prev) => prev
+      ? { ...prev, messages: repeatsUnansweredQuestion(prev.messages, userMsg) ? prev.messages : [...prev.messages, userMsg] }
+      : prev);
 
     const abort = new AbortController();
     abortRef.current = abort;
@@ -1370,6 +1392,14 @@ export default function ChatDock() {
                       <StreamingActivity phase={streaming.phase} activeToolName={streaming.activeToolName} />
                     )}
                   </div>
+                  {streaming.retry && (
+                    <div className="mt-2 text-[11px] text-amber-300/80" title={streaming.retry.reason}>
+                      {t(streaming.retry.failover ? 'chat.streamRetryFailover' : 'chat.streamRetry', {
+                        attempt: streaming.retry.attempt,
+                        max: streaming.retry.maxAttempts,
+                      })}
+                    </div>
+                  )}
                   {streaming.metrics && <MetricsBadge metrics={streaming.metrics} />}
                 </div>
               )}

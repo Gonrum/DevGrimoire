@@ -3,6 +3,7 @@ import { SettingsService } from '../settings/settings.service';
 import { EncryptionService } from '../common/encryption.service';
 import { BalancerGateway } from '../balancer/balancer-gateway.service';
 import { readModelIds } from '../balancer/llm-responses';
+import type { ChatRetryInfo } from '../balancer/balancer.types';
 import { errorMessage, isRecord, isUnknownArray } from '../common/narrow';
 import { asString } from '../common/tool-args';
 import { CHAT_PROVIDERS, ChatProvider, isLegacyProvider } from './dto/chat.dto';
@@ -57,6 +58,8 @@ export interface LlmOptions {
    * endpoint failed/succeeded without parsing log lines.
    */
   onEndpointSelected?: (endpoint: { provider: LlmProvider; url: string; model: string }) => void;
+  /** An attempt failed before any output and another one follows (T-559). */
+  onRetry?: (info: ChatRetryInfo) => void;
 }
 
 const SETTING_ENABLED = 'chat_enabled';
@@ -651,6 +654,7 @@ export class ChatLlmService {
       images: options.images,
       requireVision: !!options.images?.length,
       signal: options.signal,
+      onRetry: options.onRetry,
     });
   }
 
@@ -670,6 +674,7 @@ export class ChatLlmService {
       images: options.images,
       requireVision: !!options.images?.length,
       signal: options.signal,
+      onRetry: options.onRetry,
     })) {
       if (ev.type === 'content') yield ev.delta;
     }

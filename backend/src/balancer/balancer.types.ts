@@ -123,4 +123,21 @@ export type RelayEvent =
    * could use yet (tool-call deltas are buffered until the end of the turn,
    * reasoning is dropped). Re-arms the gateway's idle timer, carries no data.
    */
-  | { type: 'progress' };
+  | { type: 'progress' }
+  /**
+   * Chat only: the previous attempt failed before any output, another one
+   * follows (T-559). Also re-arms the gateway's idle timer.
+   */
+  | ({ type: 'retry' } & ChatRetryInfo);
+
+/** What the client learns about a chat retry (relay event, SSE `retry`). */
+export interface ChatRetryInfo {
+  /** Attempt that is about to start on the current endpoint, 1-based. */
+  attempt: number;
+  /** Attempts per endpoint. */
+  maxAttempts: number;
+  /** Error of the failed attempt. */
+  reason: string;
+  /** True when the next attempt runs on another endpoint. */
+  failover: boolean;
+}
