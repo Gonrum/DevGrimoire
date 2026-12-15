@@ -1,6 +1,7 @@
-import { NotFoundException } from '@nestjs/common';
-import type { Types } from 'mongoose';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { Types } from 'mongoose';
 import { isRecord } from '../common/narrow';
+import { toolAccessClass } from '../common/permission-gate';
 import { RequestContext } from '../common/request-context';
 import { actorCanSeeOwner, assertOwnerParamsInScope } from '../common/scope-guard';
 import type { ChatMessage } from './schemas/chat-session.schema';
@@ -150,4 +151,103 @@ export function placeVisible(place: ChatMessagePlace | undefined): boolean {
   const actor = RequestContext.getUser();
   if (!actor) return true;
   return actorCanSeeOwner(actor, { projectId: place.projectId, customerId: place.customerId });
+}
+
+/** Refusal for any non-read tool call in a dock session (model or browser path). */
+export const DOCK_WRITE_ERROR = 'Write tools are not available in the chat dock';
+
+/** Whether a tool may run in a dock session: read tools only. */
+export function dockAllowsTool(name: string): boolean {
+  return toolAccessClass(name) === 'read';
+}
+
+/**
+ * The dock's tool allowlist: the read tools of the given list. Applied after
+ * role intersection and briefing extension, so neither can add a write tool.
+ */
+export function dockReadOnlyAllowlist(allowlist: string[]): string[] {
+  return allowlist.filter(dockAllowsTool);
+}
+
+/** The context place of one turn (message, prepare, tool call, upload). */
+export interface TurnPlace {
+  /** Whether the session is a dock session (read-only, place per message). */
+  dock: boolean;
+  /** Owner the turn's RAG, attachments and tools are bound to. */
+  projectId?: string;
+  customerId?: string;
+  /**
+   * The checked place: always set in dock sessions, in legacy sessions only
+   * when the client sent a project/customer place. Never set for IDE agent
+   * sessions (they stay bound to their session's project).
+   */
+  place?: ResolvedPlace;
+}
+
+interface PlaceSession {
+  projectId?: { toString(): string } | null;
+  customerId?: { toString(): string } | null;
+  ideAgent?: boolean;
+}
+
+/**
+ * Determines the context place of a turn and checks it (400 malformed,
+ * 403 outside the actor's scope, 404 unknown) before anything is stored.
+ *
+ * - IDE agent session: the sent place is ignored, owner = session.
+ * - Dock session: the sent place (missing = no place).
+ * - Legacy project/customer session: the sent place if it names a project or
+ *   customer, otherwise the session's owner (old clients, and a legacy session
+ *   continued from a page without a place never loses its project pin).
+ */
+export async function turnPlaceOf(session: PlaceSession, rawPlace: unknown, lookup: PlaceLookup): Promise<TurnPlace> {
+  const sessionOwner = {
+    ...(session.projectId ? { projectId: session.projectId.toString() } : {}),
+    ...(session.customerId ? { customerId: session.customerId.toString() } : {}),
+  };
+  if (session.ideAgent === true) return { dock: false, ...sessionOwner };
+  const parsed = parsePlaceInput(rawPlace);
+  if ('error' in parsed) throw new BadRequestException(parsed.error);
+  const dock = isDockSession(session);
+  if (!dock && !parsed.projectId && !parsed.customerId) return { dock, ...sessionOwner };
+  const place = await resolvePlace(parsed, lookup);
+  return {
+    dock,
+    ...(place.projectId ? { projectId: place.projectId } : {}),
+    ...(place.customerId ? { customerId: place.customerId } : {}),
+    place,
+  };
+}
+
+/** The checked place in its stored form (ObjectIds); none without an owner. */
+export function toMessagePlace(place: ResolvedPlace | undefined): ChatMessagePlace | undefined {
+  if (!place || (!place.projectId && !place.customerId)) return undefined;
+  return {
+    ...(place.projectId ? { projectId: new Types.ObjectId(place.projectId) } : {}),
+    ...(place.customerId ? { customerId: new Types.ObjectId(place.customerId) } : {}),
+    ...(place.label !== undefined ? { label: place.label } : {}),
+    ...(place.page ? { page: place.page } : {}),
+  };
+}
+
+/** Shown instead of a turn whose place the current actor may not see. */
+export const HIDDEN_TURN_TEXT = '[Inhalt aus einem Bereich ohne Zugriff]';
+
+/**
+ * The messages as the current actor may see them: each turn asked at a place
+ * outside the actor's scope becomes one user placeholder message (no place,
+ * no assistant part). Returns the input array itself when nothing is hidden.
+ */
+export function redactHiddenTurns<M extends ChatMessage>(messages: M[]): Array<M | Pick<ChatMessage, 'role' | 'content' | 'timestamp'>> {
+  const turns = turnsOf(messages);
+  if (turns.every((t) => placeVisible(t.place))) return messages;
+  const out: Array<M | Pick<ChatMessage, 'role' | 'content' | 'timestamp'>> = [];
+  for (const turn of turns) {
+    if (placeVisible(turn.place)) {
+      out.push(...messages.slice(turn.start, turn.end + 1));
+    } else {
+      out.push({ role: 'user', content: HIDDEN_TURN_TEXT, timestamp: messages[turn.start].timestamp });
+    }
+  }
+  return out;
 }

@@ -4,6 +4,7 @@ import {
   IsIn,
   IsMongoId,
   IsNumber,
+  IsObject,
   IsOptional,
   IsString,
   Max,
@@ -11,6 +12,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import type { ChatPlaceInput } from '../chat-place';
 
 export class CreateChatSessionDto {
   @IsMongoId()
@@ -83,6 +85,14 @@ export class SendChatMessageDto {
   @IsOptional()
   @IsBoolean()
   briefingMode?: boolean;
+
+  /**
+   * Where the message was asked from (T-533): `{ projectId? | customerId?, page? }`.
+   * Shape-checked by `parsePlaceInput`, authorized per call in the controller.
+   */
+  @IsOptional()
+  @IsObject()
+  place?: ChatPlaceInput;
 }
 
 export const CHAT_PROVIDERS = [
@@ -203,6 +213,14 @@ export class PrepareChatMessageDto {
   @IsOptional()
   @IsArray()
   codeRefs?: unknown[];
+
+  /**
+   * Where the message was asked from (T-533): `{ projectId? | customerId?, page? }`.
+   * Shape-checked by `parsePlaceInput`, authorized per call in the controller.
+   */
+  @IsOptional()
+  @IsObject()
+  place?: ChatPlaceInput;
 }
 
 export class PersistedContextRefDto {
@@ -313,6 +331,14 @@ export class PersistChatMessageDto {
   @IsOptional()
   @IsBoolean()
   browserAborted?: boolean;
+
+  /**
+   * Where the message was asked from (T-533): `{ projectId? | customerId?, page? }`.
+   * Shape-checked by `parsePlaceInput`, authorized per call in the controller.
+   */
+  @IsOptional()
+  @IsObject()
+  place?: ChatPlaceInput;
 }
 
 export class ExecuteChatToolDto {
@@ -325,4 +351,23 @@ export class ExecuteChatToolDto {
 
   @IsOptional()
   arguments?: Record<string, unknown>;
+
+  /**
+   * Where the message was asked from (T-533): `{ projectId? | customerId?, page? }`.
+   * Shape-checked by `parsePlaceInput`, authorized per call in the controller.
+   */
+  @IsOptional()
+  @IsObject()
+  place?: ChatPlaceInput;
+}
+
+/** Multipart text fields of `POST sessions/:id/attachments`. */
+export class UploadChatAttachmentDto {
+  /**
+   * The place as JSON (`{"projectId":"…"}`); required in dock sessions, where
+   * the file is stored under that project.
+   */
+  @IsOptional()
+  @IsString()
+  place?: string;
 }

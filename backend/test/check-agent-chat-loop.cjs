@@ -137,6 +137,7 @@ function makeEnv(opts = {}) {
   const chatService = {
     findById: async () => session,
     appendMessage: async (id, m) => { appended.push(m); },
+    autoTitle: async () => undefined,
   };
   const contextCalls = [];
   const context = {

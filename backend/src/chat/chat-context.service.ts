@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { ProjectsService } from '../projects/projects.service';
 import { CustomersService } from '../customers/customers.service';
 import { RagService } from '../rag/rag.service';
@@ -8,7 +8,7 @@ import { WorkspaceDocument } from '../workspaces/schemas/workspace.schema';
 import { AgentRolesService } from '../agent-roles/agent-roles.service';
 import { errorMessage } from '../common/narrow';
 import { historyToLlmMessages } from './chat-history-replay';
-import { placeLine, ResolvedPlace } from './chat-place';
+import { placeLine, type PlaceLookup, ResolvedPlace } from './chat-place';
 
 function shortenRepo(url?: string): string {
   if (!url) return '';
@@ -72,6 +72,25 @@ export class ChatContextService {
     private readonly rag: RagService,
     private readonly agentRoles: AgentRolesService,
   ) {}
+
+  /**
+   * Name lookup for `resolvePlace`: `null` for an unknown project/customer,
+   * every other error (e.g. a missing read permission) propagates.
+   */
+  placeLookup(): PlaceLookup {
+    const nameOrNull = async (load: () => Promise<{ name: string }>): Promise<string | null> => {
+      try {
+        return (await load()).name;
+      } catch (err: unknown) {
+        if (err instanceof NotFoundException) return null;
+        throw err;
+      }
+    };
+    return {
+      projectName: (id) => nameOrNull(() => this.projects.findById(id)),
+      customerName: (id) => nameOrNull(() => this.customers.findById(id)),
+    };
+  }
 
   async build(
     owner: string | { projectId?: string; customerId?: string },

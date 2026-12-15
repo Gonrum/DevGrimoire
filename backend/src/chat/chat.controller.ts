@@ -23,6 +23,18 @@ import type { Request, Response } from 'express';
 import { RequestContext, type AuthRequest } from '../common/request-context';
 import { errorMessage, isRecord, isUnknownArray } from '../common/narrow';
 import { parseCodeRefs, withCodeRefs } from './code-refs';
+import {
+  DOCK_WRITE_ERROR,
+  dockAllowsTool,
+  dockReadOnlyAllowlist,
+  isDockSession,
+  redactHiddenTurns,
+  toMessagePlace,
+  turnPlaceOf,
+  type PlaceLookup,
+  type ResolvedPlace,
+  type TurnPlace,
+} from './chat-place';
 import { actorMayWriteContent, assertContentWrite } from '../common/scope-guard';
 import { ChatService } from './chat.service';
 import { ChatLlmService, LlmMessageWithTools, LlmImageInput } from './chat-llm.service';
@@ -61,6 +73,7 @@ import {
   TestChatEndpointDto,
   UpdateChatConfigDto,
   UpdateChatSessionDto,
+  UploadChatAttachmentDto,
 } from './dto/chat.dto';
 
 const MAX_ATTACHMENT_FILE_SIZE = parseInt(process.env.MINIO_MAX_FILE_SIZE || String(50 * 1024 * 1024), 10);
@@ -206,6 +219,8 @@ interface ToolCallParams {
   actor?: ToolActor;
   /** Ends a running ws_exec when the turn is aborted. */
   signal?: AbortSignal;
+  /** Dock session: only read tools may run (T-533). */
+  dock?: boolean;
 }
 
 type ConfirmDecision =
@@ -305,6 +320,13 @@ interface PendingConfirmation {
   agent?: AgentTurn;
   /** Hash from the preview of the paused ws_write/ws_edit. */
   pinned?: PinnedHash;
+  /** Dock session: read tools only, also after the resume. */
+  dock?: boolean;
+  /**
+   * The checked place the turn was asked at; `projectId`/`customerId` above
+   * are its owner. A resume runs there, never at a place sent with it.
+   */
+  place?: ResolvedPlace;
 }
 
 interface ToolLoopResult {
@@ -440,6 +462,49 @@ export class ChatController {
    */
   private withActor<T>(actor: ToolActor | undefined, fn: () => T): T {
     return actor ? RequestContext.run(actor.user, actor.apiKey, fn) : fn();
+  }
+
+  /**
+   * The checked context place of a turn (400/403/404 before anything is
+   * stored). The lookup is resolved lazily: sessions without a sent place
+   * never touch it.
+   */
+  private turnPlace(session: Parameters<typeof turnPlaceOf>[0], rawPlace: unknown): Promise<TurnPlace> {
+    const lookup: PlaceLookup = {
+      projectName: (pid) => this.context.placeLookup().projectName(pid),
+      customerName: (cid) => this.context.placeLookup().customerName(cid),
+    };
+    return turnPlaceOf(session, rawPlace, lookup);
+  }
+
+  /** Owner object of a turn without undefined keys. */
+  private static ownerOf(turn: TurnPlace): { projectId?: string; customerId?: string } {
+    return {
+      ...(turn.projectId ? { projectId: turn.projectId } : {}),
+      ...(turn.customerId ? { customerId: turn.customerId } : {}),
+    };
+  }
+
+  /** The project attachments are bound to; the refusal names why there is none. */
+  private static attachmentProject(turn: TurnPlace): string {
+    if (turn.projectId) return turn.projectId;
+    throw new BadRequestException(
+      turn.dock
+        ? 'Attachments need a project place in the chat dock'
+        : 'Attachments are not supported in customer-scoped chat sessions',
+    );
+  }
+
+  /**
+   * Titles a fresh session after its first question. Cosmetic: a failure is
+   * logged and never fails the turn.
+   */
+  private async autoTitleQuietly(id: string, content: string): Promise<void> {
+    try {
+      await this.chatService.autoTitle(id, content);
+    } catch (err: unknown) {
+      this.logger.warn(`Auto title failed for session ${id}: ${errorMessage(err)}`);
+    }
   }
 
   /** The workspace's allow list as stored now (re-read for every call). */
@@ -620,8 +685,16 @@ export class ChatController {
     @Query('includeArchived') includeArchived?: string,
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
+    @Query('mine') mine?: string,
   ) {
     await this.assertEnabled();
+    // The dock's history list: all of the user's non-IDE sessions.
+    if (mine === '1' || mine === 'true') {
+      const ownerId = req.user?.userId;
+      if (!ownerId) throw new BadRequestException('Authentication required');
+      const parsedLimit = limit ? parseInt(limit, 10) : undefined;
+      return this.chatService.listMine(ownerId, { limit: parsedLimit && parsedLimit > 0 ? parsedLimit : undefined });
+    }
     if (!projectId && !customerId) {
       throw new BadRequestException('projectId or customerId query parameter is required');
     }
@@ -642,7 +715,12 @@ export class ChatController {
   async getSession(@Param('id') id: string, @Req() req: ChatRequest) {
     await this.assertEnabled();
     const userId = req.user?.userId;
-    return this.chatService.findById(id, userId);
+    const session = await this.chatService.findById(id, userId);
+    if (!isDockSession(session)) return session;
+    // Turns asked at places the actor may not see (any more) are hidden.
+    const messages = redactHiddenTurns(session.messages);
+    if (messages === session.messages) return session;
+    return { ...session.toObject(), messages };
   }
 
   @Put('sessions/:id')
@@ -685,6 +763,7 @@ export class ChatController {
   async uploadAttachment(
     @Param('id') id: string,
     @UploadedFile() file: { buffer: Buffer; originalname: string; mimetype: string } | undefined,
+    @Body() body: UploadChatAttachmentDto,
     @Req() req: ChatRequest,
   ) {
     await this.assertEnabled();
@@ -702,10 +781,18 @@ export class ChatController {
 
     const userId = req.user?.userId;
     const session = await this.chatService.findById(id, userId);
-    if (!session.projectId) {
-      throw new BadRequestException('Attachments are not supported in customer-scoped chat sessions');
+    // Multipart fields are strings: the place comes as JSON.
+    let rawPlace: unknown;
+    if (body?.place !== undefined && body.place !== '') {
+      try {
+        rawPlace = JSON.parse(body.place);
+      } catch {
+        throw new BadRequestException('place must be JSON');
+      }
     }
-    const projectId = session.projectId.toString();
+    // Dock sessions: the file belongs to the place's project (required).
+    const turn = await this.turnPlace(session, rawPlace);
+    const projectId = ChatController.attachmentProject(turn);
 
     const created = await this.attachments.create(
       {
@@ -752,28 +839,30 @@ export class ChatController {
     }
     const userId = req.user?.userId;
     const session = await this.chatService.findById(id, userId);
-    const projectId = session.projectId?.toString();
-    const customerId = session.customerId?.toString();
+    // The checked place of this call (T-533); legacy sessions without one keep their owner.
+    const turn = await this.turnPlace(session, dto.place);
+    const projectId = turn.projectId;
+    const customerId = turn.customerId;
     const opts = await this.llm.getOptions();
-    const { forContext, images, refs } = projectId
-      ? await this.loadAttachmentsForContext(projectId, dto.attachmentIds)
+    const { forContext, images, refs } = dto.attachmentIds && dto.attachmentIds.length > 0
+      ? await this.loadAttachmentsForContext(ChatController.attachmentProject(turn), dto.attachmentIds)
       : { forContext: [], images: [] as LlmImageInput[], refs: [] as ChatAttachmentRef[] };
-    if (!projectId && dto.attachmentIds && dto.attachmentIds.length > 0) {
-      throw new BadRequestException('Attachments are not supported in customer-scoped chat sessions');
-    }
     const boundWorkspaceId = ChatController.agentWorkspaceId(session, projectId);
-    const activeWorkspace = projectId
+    // The dock has no workspace selection.
+    const activeWorkspace = projectId && !turn.dock
       ? await this.resolveActiveWorkspace(boundWorkspaceId ?? dto.workspaceId, projectId)
       : null;
-    const built = await this.context.build({ projectId, customerId }, dto.content, session.messages, {
+    const built = await this.context.build(ChatController.ownerOf(turn), dto.content, session.messages, {
       topK: opts.topK,
       historyLimit: opts.historyLimit,
       toolsEnabled: opts.toolsEnabled,
       attachments: forContext,
       images,
       activeWorkspace,
+      ...(turn.place ? { place: turn.place } : {}),
     });
-    const useTools = opts.toolsEnabled && opts.toolsAllowlist.length > 0;
+    const allowlist = turn.dock ? dockReadOnlyAllowlist(opts.toolsAllowlist) : opts.toolsAllowlist;
+    const useTools = opts.toolsEnabled && allowlist.length > 0;
     return {
       projectId,
       customerId,
@@ -782,9 +871,9 @@ export class ChatController {
       contextRefs: built.contextRefs,
       attachmentRefs: refs,
       attachmentStats: built.attachmentStats,
-      tools: useTools ? this.tools.getToolsForLlm(opts.toolsAllowlist) : undefined,
+      tools: useTools ? this.tools.getToolsForLlm(allowlist) : undefined,
       toolsEnabled: useTools,
-      toolsAllowlist: opts.toolsAllowlist,
+      toolsAllowlist: allowlist,
       toolsMaxIterations: opts.toolsMaxIterations,
       temperature: opts.temperature,
       maxTokens: opts.maxTokens,
@@ -807,21 +896,21 @@ export class ChatController {
       throw new BadRequestException('userContent is required');
     }
     const userId = req.user?.userId;
+    const session = await this.chatService.findById(id, userId);
+    // Same place check as prepare: the stored message carries the place.
+    const turn = await this.turnPlace(session, dto.place);
+    const isFirstQuestion = !session.messages.some((m) => m.role === 'user');
 
     // Resolve attachment refs for the user message (browser-mode parity with sendMessage).
     let userAttachmentRefs: ChatAttachmentRef[] | undefined;
     if (dto.attachmentIds && dto.attachmentIds.length > 0) {
-      const session = await this.chatService.findById(id, userId);
-      const projectId = session.projectId?.toString();
-      if (!projectId) {
-        throw new BadRequestException('Attachments are not supported in customer-scoped chat sessions');
-      }
-      const { refs } = await this.loadAttachmentsForContext(projectId, dto.attachmentIds);
+      const { refs } = await this.loadAttachmentsForContext(ChatController.attachmentProject(turn), dto.attachmentIds);
       userAttachmentRefs = refs;
     }
 
+    const userPlace = toMessagePlace(turn.place);
     const inputs: Array<Parameters<ChatService['appendMessage']>[1]> = [
-      { role: 'user', content: dto.userContent, attachments: userAttachmentRefs },
+      { role: 'user', content: dto.userContent, attachments: userAttachmentRefs, ...(userPlace ? { place: userPlace } : {}) },
     ];
     if (dto.assistantContent && dto.assistantContent.trim()) {
       inputs.push({
@@ -849,6 +938,7 @@ export class ChatController {
       });
     }
     const result = await this.chatService.appendMessages(id, inputs, userId);
+    if (isFirstQuestion && session.ideAgent !== true) await this.autoTitleQuietly(id, dto.userContent);
 
     // Browser-mode chat-activity log. Server mode logs in sendMessage.
     const toolRecords: ChatToolCallRecord[] | undefined = dto.toolCalls?.map((tc) => redactToolRecord({
@@ -867,8 +957,8 @@ export class ChatController {
     await this.activity.record({
       sessionId: id,
       userId,
-      projectId: result.projectId?.toString(),
-      customerId: result.customerId?.toString(),
+      projectId: turn.projectId,
+      customerId: turn.customerId,
       mode: 'browser',
       endpointUrl: dto.browserEndpointUrl,
       model: dto.browserModel,
@@ -910,20 +1000,28 @@ export class ChatController {
     }
     const userId = req.user?.userId;
     const session = await this.chatService.findById(id, userId);
-    // T-56: owner-Id IMMER aus Session, nie aus DTO/args — verhindert
-    // dass ein User über seine eigene Session Tools gegen fremde Projekte/Kunden
-    // dispatcht. Die DTO-Felder werden ignoriert.
-    const projectId = session.projectId?.toString();
-    const customerId = session.customerId?.toString();
-    if (!projectId && !customerId) {
+    // The dock is read-only (T-533): refused before anything else runs.
+    if (isDockSession(session) && !dockAllowsTool(dto.name)) {
+      const error = DOCK_WRITE_ERROR;
+      return { success: false, error, result: undefined, content: JSON.stringify({ error }), summary: `error: ${error}` };
+    }
+    // T-56: the owner never comes from the DTO's projectId or the args. It is
+    // the checked place of this call (T-533), or the session's owner for
+    // legacy sessions without one. A dock call without a place pins nothing:
+    // read tools then scope-check the requested project themselves.
+    const turn = await this.turnPlace(session, dto.place);
+    const projectId = turn.projectId;
+    const customerId = turn.customerId;
+    if (!turn.dock && !projectId && !customerId) {
       throw new BadRequestException('Chat session has neither projectId nor customerId');
     }
     const opts = await this.llm.getOptions();
+    const allowlist = turn.dock ? dockReadOnlyAllowlist(opts.toolsAllowlist) : opts.toolsAllowlist;
     const rawArgs = (dto.arguments && typeof dto.arguments === 'object') ? dto.arguments : {};
     // Auch args.{projectId,customerId} überschreiben — der Browser-LLM darf nicht
     // manipulierte IDs einschmuggeln.
     const args = { ...rawArgs, ...(projectId ? { projectId } : {}), ...(customerId ? { customerId } : {}) };
-    const result = await this.tools.execute(dto.name, args, { projectId: projectId || '' }, opts.toolsAllowlist);
+    const result = await this.tools.execute(dto.name, args, { projectId: projectId || '' }, allowlist);
     const resultJson = JSON.stringify(result.success ? result.result : { error: result.error });
     const truncated = resultJson.length > MAX_TOOL_RESULT_CHARS
       ? resultJson.slice(0, MAX_TOOL_RESULT_CHARS) + '…[truncated]'
@@ -962,29 +1060,35 @@ export class ChatController {
     if (codeRefs.length > 0 && session.ideAgent !== true) {
       throw new BadRequestException('codeRefs are only supported in IDE agent sessions');
     }
+    // The place of this message is checked before anything changes (T-533):
+    // a 400/403/404 stores nothing and leaves an open proposal untouched.
+    const turn = await this.turnPlace(session, dto.place);
     // A new message abandons a turn still waiting for a confirmation: its
     // proposal must not be resumable alongside (or after) this turn.
     this.pendingConfirmations.delete(id);
-    const projectId = session.projectId?.toString();
-    const customerId = session.customerId?.toString();
-    if (!projectId && !customerId) {
+    const projectId = turn.projectId;
+    const customerId = turn.customerId;
+    if (!turn.dock && !projectId && !customerId) {
       throw new BadRequestException('Chat session has neither projectId nor customerId');
     }
 
-    if (dto.attachmentIds && dto.attachmentIds.length > 0 && !projectId) {
-      throw new BadRequestException('Attachments are not supported in customer-scoped chat sessions');
-    }
+    // Attachments must belong to the project of this message's place:
+    // loadAttachmentsForContext refuses any other project with 400.
+    const { forContext: attachmentsForContext, images: attachmentImages, refs: attachmentRefs } =
+      dto.attachmentIds && dto.attachmentIds.length > 0
+        ? await this.loadAttachmentsForContext(ChatController.attachmentProject(turn), dto.attachmentIds)
+        : { forContext: [], images: [] as LlmImageInput[], refs: [] as ChatAttachmentRef[] };
 
-    const { forContext: attachmentsForContext, images: attachmentImages, refs: attachmentRefs } = projectId
-      ? await this.loadAttachmentsForContext(projectId, dto.attachmentIds)
-      : { forContext: [], images: [] as LlmImageInput[], refs: [] as ChatAttachmentRef[] };
-
+    const isFirstQuestion = !session.messages.some((m) => m.role === 'user');
+    const userPlace = toMessagePlace(turn.place);
     await this.chatService.appendMessage(id, {
       role: 'user',
       content: dto.content,
       attachments: attachmentRefs.length > 0 ? attachmentRefs : undefined,
       codeRefs: codeRefs.length > 0 ? codeRefs : undefined,
+      ...(userPlace ? { place: userPlace } : {}),
     }, userId);
+    if (isFirstQuestion && session.ideAgent !== true) await this.autoTitleQuietly(id, dto.content);
 
     const afterUser = await this.chatService.findById(id, userId);
     const historyWithoutCurrent = afterUser.messages.slice(0, -1);
@@ -995,14 +1099,15 @@ export class ChatController {
     let activeWorkspace: WorkspaceDocument | null = null;
     if (projectId && agentWorkspaceId) {
       activeWorkspace = await this.withActor(actor, () => this.resolveActiveWorkspace(agentWorkspaceId, projectId));
-    } else if (projectId) {
+    } else if (projectId && !turn.dock) {
+      // The dock has no workspace selection.
       activeWorkspace = await this.resolveActiveWorkspace(dto.workspaceId, projectId);
     }
     // Read once per turn; an unreadable workspace falls back to asking.
     const agent: AgentTurn | undefined = agentWorkspaceId
       ? { workspaceId: agentWorkspaceId, mode: activeWorkspace?.agentMode === 'direct' ? 'direct' : 'confirm' }
       : undefined;
-    const built = await this.context.build({ projectId, customerId }, withCodeRefs(dto.content, codeRefs), historyWithoutCurrent, {
+    const built = await this.context.build(ChatController.ownerOf(turn), withCodeRefs(dto.content, codeRefs), historyWithoutCurrent, {
       topK: opts.topK,
       historyLimit: opts.historyLimit,
       toolsEnabled: opts.toolsEnabled,
@@ -1013,6 +1118,7 @@ export class ChatController {
       briefingMode: dto.briefingMode,
       // Attached code must not flow into the embedding query.
       ragQuery: codeRefs.length > 0 ? (dto.content.trim() || codeRefs.map((r) => r.path).join(' ')) : undefined,
+      ...(turn.place ? { place: turn.place } : {}),
     });
 
     // Agent-Rollen schneiden die globale Tool-Allowlist (T-264) — eine Rolle
@@ -1023,6 +1129,12 @@ export class ChatController {
 
     if (dto.briefingMode) {
       effectiveAllowlist = extendAllowlistForBriefing(effectiveAllowlist);
+    }
+
+    // The dock is read-only (T-533): cut after role and briefing, so neither
+    // can bring a write tool back.
+    if (turn.dock) {
+      effectiveAllowlist = dockReadOnlyAllowlist(effectiveAllowlist);
     }
 
     // IDE agent turns get only ws_* plus the workspace's chosen tool sets,
@@ -1119,6 +1231,7 @@ export class ChatController {
           confirmWrites: true,
           agent,
           actor,
+          dock: turn.dock,
         });
         fullResponse += loop.fullResponse;
         if (loop.firstTokenMs !== null && firstTokenMs === null) firstTokenMs = loop.firstTokenMs;
@@ -1152,6 +1265,8 @@ export class ChatController {
             createdAtMs: Date.now(),
             agent,
             pinned: loop.paused.pinned,
+            dock: turn.dock,
+            ...(turn.place ? { place: turn.place } : {}),
           });
           clearInterval(heartbeat);
           stopListening();
@@ -1342,6 +1457,7 @@ export class ChatController {
           agent: pending.agent,
           actor,
           signal: abort.signal,
+          dock: pending.dock,
         }, pending.pinned);
       } else {
         const rejection = 'Rejected by the user — not executed.';
@@ -1377,6 +1493,7 @@ export class ChatController {
         initialQueue: pending.queue,
         agent: pending.agent,
         actor,
+        dock: pending.dock,
       });
       fullResponse += loop.fullResponse;
       if (loop.firstTokenMs !== null && firstTokenMs === null) firstTokenMs = loop.firstTokenMs;
@@ -1504,6 +1621,8 @@ export class ChatController {
     /** IDE agent turn: ws_* offered and bound to its workspace. */
     agent?: AgentTurn;
     actor?: ToolActor;
+    /** Dock session: non-read calls are refused, never confirmed (T-533). */
+    dock?: boolean;
   }): Promise<ToolLoopResult> {
     const tools = this.tools.getToolsForLlm(p.effectiveAllowlist, p.agent !== undefined);
     const callParams: ToolCallParams = { ...p, signal: p.abort.signal };
@@ -1577,6 +1696,14 @@ export class ChatController {
       while (queue.length > 0) {
         if (p.abort.signal.aborted) break;
         const tc = queue[0];
+
+        // Dock: a write call the model makes anyway is refused before any
+        // confirmation could be asked for it.
+        if (p.dock && !dockAllowsTool(tc.name)) {
+          queue = queue.slice(1);
+          this.recordToolError(tc, DOCK_WRITE_ERROR, callParams);
+          continue;
+        }
 
         /*
          * Vor einem schreibenden Tool anhalten. Der Stream endet hier; der
@@ -1711,6 +1838,11 @@ export class ChatController {
   private async executeToolCall(tc: PendingToolCall, p: ToolCallParams, pinned?: PinnedHash): Promise<void> {
     // Stop wins over everything: a call reached after the client left is not run.
     if (p.signal?.aborted) return;
+    // Dock sessions are read-only, also for a confirmed or queued call.
+    if (p.dock && !dockAllowsTool(tc.name)) {
+      this.recordToolError(tc, DOCK_WRITE_ERROR, p);
+      return;
+    }
     p.send({ type: 'tool_status', phase: 'tool_call', name: tc.name, state: 'running' });
     p.send({ type: 'tool_call', id: tc.id, name: tc.name, arguments: tc.arguments });
 

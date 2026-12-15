@@ -32,6 +32,7 @@
     "check:agent-chat-model": "node test/check-agent-chat-model.cjs",
     "check:chat-dock-model": "node test/check-chat-dock-model.cjs",
     "check:chat-place": "node test/check-chat-place.cjs",
+    "check:chat-dock-controller": "node test/check-chat-dock-controller.cjs",
     "check:code-refs": "node test/check-code-refs.cjs",
     "check:agent-chat-loop": "node test/check-agent-chat-loop.cjs",
     "check:balancer-chat-liveness": "node test/check-balancer-chat-liveness.cjs",

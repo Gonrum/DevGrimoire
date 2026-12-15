@@ -69,6 +69,10 @@ import { ReleasesService } from './releases/releases.service';
 import { ChatService } from './chat/chat.service';
 import { ChatLlmService } from './chat/chat-llm.service';
 import { ChatContextService } from './chat/chat-context.service';
+import { isDockSession } from './chat/chat-place';
+
+/** ChatDock sessions (no project/customer) stay UI-only for now (T-533). */
+const DOCK_SESSION_MCP_ERROR = 'Dock-Sitzungen sind nur in der Oberfläche nutzbar';
 import { WebSearchService } from './web-search/services/web-search.service';
 import { StacksService } from './stacks/stacks.service';
 import { ReadabilityService } from './web-search/services/readability.service';
@@ -8279,6 +8283,10 @@ export function registerMcpTools(server: Server, services: McpServices): void {
           break;
         }
         case 'chat_create': {
+          // Without an owner the service would create a dock session.
+          if (!optionalString(a, 'projectId') && !optionalString(a, 'customerId')) {
+            return errorResult(`projectId oder customerId ist Pflicht (${DOCK_SESSION_MCP_ERROR}).`);
+          }
           const created = await chatService.createSession(
             {
               projectId: optionalString(a, 'projectId'),
@@ -8314,6 +8322,8 @@ export function registerMcpTools(server: Server, services: McpServices): void {
         }
         case 'chat_get': {
           const session = await chatService.findById(requireString(a, 'id'), requireUserId());
+          // Its turns carry per-message places this tool would not filter.
+          if (isDockSession(session)) return errorResult(DOCK_SESSION_MCP_ERROR);
           result = {
             _id: session._id,
             projectId: session.projectId,
@@ -8341,6 +8351,7 @@ export function registerMcpTools(server: Server, services: McpServices): void {
           const content = requireString(a, 'content');
           const userId = requireUserId();
           const session = await chatService.findById(sessionId, userId);
+          if (isDockSession(session)) return errorResult(DOCK_SESSION_MCP_ERROR);
           // Chat-Sessions können kunden- statt projektbezogen sein, dann ist
           // projectId leer. Vorher stand hier ein `as any`, das den Fall
           // verdeckte — ein kundenbezogener Chat lief in einen TypeError.
