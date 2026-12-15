@@ -14,6 +14,7 @@
     "check:research-lib": "node scripts/research-lib-check.cjs",
     "check:ide-code-refs": "node scripts/ide-code-refs-check.cjs",
     "check:chat-links": "node scripts/chat-links-check.cjs",
+    "check:stream-error": "node scripts/stream-error-check.cjs",
     "check:arkanum-nav": "node scripts/arkanum-nav-check.cjs",
     "check:workflow-reactivation": "node scripts/workflow-reactivation-check.cjs",
     "check:placeholder-view": "node scripts/placeholder-view-check.cjs",

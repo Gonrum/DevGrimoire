@@ -66,6 +66,7 @@ import { Roles } from '../auth/decorators/roles.decorator';
 import { UserRole } from '../auth/schemas/user.schema';
 import { onClientDisconnect } from './client-disconnect';
 import { repeatsUnansweredQuestion } from './repeated-question';
+import { markInterruptedTurn } from './interrupted-turn';
 import {
   CreateChatSessionDto,
   ExecuteChatToolDto,
@@ -1328,14 +1329,15 @@ export class ChatController {
     // IDE agent turns are stored even without text: their tool calls (and command output) are the answer.
     const keepToolOnlyTurn = agentWorkspaceId !== undefined && persistedToolCalls.length > 0;
     // A turn that failed after streaming text (or running tools) keeps that
-    // part, like a stopped turn; the client shows the error next to it (T-562).
+    // part, like a stopped turn, with a cut-off marker for reload and replay;
+    // the client shows the error next to it (T-562).
     // A turn that failed before any output stores nothing, so resending the
     // question retries it (T-559).
     if (fullResponse.trim() || keepToolOnlyTurn) {
       try {
         await this.chatService.appendMessage(id, {
           role: 'assistant',
-          content: fullResponse,
+          content: errored ? markInterruptedTurn(fullResponse, streamError ?? '') : fullResponse,
           contextUsed: built.contextRefs,
           toolCalls: persistedToolCalls.length > 0 ? persistedToolCalls : undefined,
           metrics,
@@ -1569,12 +1571,12 @@ export class ChatController {
     }
 
     const keepToolOnlyTurn = pending.agent !== undefined && pending.persisted.length > 0;
-    // Partial output of a failed turn is kept, as in `sendMessage` (T-562).
+    // Partial output of a failed turn is kept and marked, as in `sendMessage` (T-562).
     if (fullResponse.trim() || keepToolOnlyTurn) {
       try {
         await this.chatService.appendMessage(id, {
           role: 'assistant',
-          content: fullResponse,
+          content: errored ? markInterruptedTurn(fullResponse, streamError ?? '') : fullResponse,
           contextUsed: pending.contextRefs,
           toolCalls: pending.persisted.length > 0 ? pending.persisted : undefined,
           metrics,

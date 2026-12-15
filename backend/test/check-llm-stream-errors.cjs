@@ -150,6 +150,9 @@ function classifiesStreamErrors() {
     [OPENAI_STRING, true, /Model unloaded/],
     [{ error: { message: 'something odd' } }, true, /something odd/],
     [{ error: {} }, true, /unknown error/],
+    // Legacy vLLM: the frame itself is the error.
+    [{ object: 'error', message: 'too long', type: 'BadRequestError', code: 400 }, false, /\(BadRequestError\): too long/],
+    [{ object: 'error', message: 'engine dead', type: 'InternalServerError', code: 500 }, true, /engine dead/],
   ];
   for (const [chunk, transient, re] of cases) {
     const err = readStreamError(chunk, 'X');
@@ -163,6 +166,7 @@ function classifiesStreamErrors() {
   for (const chunk of [
     undefined, {}, { choices: [{ delta: { content: 'x' } }] }, { error: null }, { error: '' },
     { type: 'content_block_delta', delta: { type: 'text_delta', text: 'error' } }, { type: 'ping' },
+    { error: 0 }, { error: false }, { object: 'chat.completion.chunk', choices: [] },
   ]) {
     assert.equal(readStreamError(chunk, 'X'), undefined, `no error: ${JSON.stringify(chunk)}`);
   }
@@ -303,8 +307,26 @@ async function emptyTurnEndsNormally() {
   }
 }
 
+async function whitespaceBeforeErrorIsNotCommitted() {
+  for (const [provider, errorEvent] of [['anthropic', ANTHROPIC_OVERLOADED], ['openai-compatible', OPENAI_SERVER]]) {
+    for (const withTools of [false, true]) {
+      const label = `${provider} tools=${withTools}`;
+      // "\n" first (some chat templates), then the error; the retry answers.
+      const ok = await runTurn(provider, withTools, (n) => streamFor(provider, n === 1 ? errorEvent : null, n === 1 ? '\n' : '\nHallo'));
+      assert.equal(ok.calls, 2, `${label}: whitespace does not commit, the turn is retried`);
+      assert.equal(ok.error, null, label);
+      assert.equal(ok.content, '\nHallo', `${label}: held whitespace is delivered once, with the text`);
+      // A whitespace-only answer is still delivered.
+      const ws = await runTurn(provider, withTools, () => streamFor(provider, null, '\n'));
+      assert.equal(ws.error, null, label);
+      assert.equal(ws.content, '\n', label);
+    }
+  }
+}
+
 (async () => {
   const cases = [
+    ['whitespace before an in-stream error does not commit the turn', whitespaceBeforeErrorIsNotCommitted],
     ['classification by type/code/status, unknown → transient', classifiesStreamErrors],
     ['all four parsers throw the provider error, before and after the first token', parsersThrowBeforeAndAfterFirstToken],
     ['an empty stream without error event is no error (parsers)', emptyStreamIsNoError],

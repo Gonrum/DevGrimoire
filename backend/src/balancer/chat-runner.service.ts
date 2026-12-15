@@ -3,7 +3,7 @@ import { LlmClient, ChatCallOpts, ChatToolCallOpts, ChatImageInput, ChatMessage 
 import { StreamRelay } from './stream-relay.service';
 import { Slot, ZERO_USAGE } from './balancer.types';
 import { errorMessage, isRecord, isUnknownArray } from '../common/narrow';
-import type { OpenAiToolDef, LlmMessageWithTools } from '../chat/chat-llm.service';
+import type { ChatStreamEvent, OpenAiToolDef, LlmMessageWithTools } from '../chat/chat-llm.service';
 
 /**
  * Provider-agnostic payload for a single chat turn, carried on the balancer job.
@@ -192,6 +192,30 @@ export class ChatRunner {
     // reads it off a thrown error to decide whether failover would duplicate
     // output (unsafe once true) or is still safe (connect/first-fetch failed).
     let published = false;
+    // Whitespace-only content before the first real output (a leading "\n"
+    // of some chat templates) is held back: publishing it would commit the
+    // turn, and an error right after it could no longer be retried (T-562).
+    let heldWhitespace = '';
+    const publishEvent = (incoming: ChatStreamEvent): void => {
+      let event = incoming;
+      if (!published) {
+        if (event.type === 'content' && !event.delta.trim()) {
+          heldWhitespace += event.delta;
+          return;
+        }
+        if (heldWhitespace) {
+          const held = heldWhitespace;
+          heldWhitespace = '';
+          if (event.type === 'content') {
+            event = { type: 'content', delta: held + event.delta };
+          } else {
+            this.relay.publish(jobId, { type: 'chat_event', event: { type: 'content', delta: held } });
+          }
+        }
+      }
+      this.relay.publish(jobId, { type: 'chat_event', event });
+      published = true;
+    };
 
     // Liveness: a tool call (or reasoning) can stream for minutes without
     // producing a single forwardable event — the client buffers tool-call
@@ -267,8 +291,7 @@ export class ChatRunner {
           : this.client.chatStreamOpenAiTools(opts);
         for await (const event of iter) {
           if (this.relay.isCancelled(jobId)) break;
-          this.relay.publish(jobId, { type: 'chat_event', event });
-          published = true;
+          publishEvent(event);
         }
       } else {
         const opts: ChatCallOpts = {
@@ -285,10 +308,11 @@ export class ChatRunner {
         };
         for await (const token of this.client.chatStream(opts)) {
           if (this.relay.isCancelled(jobId)) break;
-          this.relay.publish(jobId, { type: 'chat_event', event: { type: 'content', delta: token } });
-          published = true;
+          publishEvent({ type: 'content', delta: token });
         }
       }
+      // A turn that only ever said whitespace still delivers it.
+      if (heldWhitespace) this.relay.publish(jobId, { type: 'chat_event', event: { type: 'content', delta: heldWhitespace } });
       this.relay.publish(jobId, { type: 'done', usage: { ...ZERO_USAGE } });
     } catch (err: unknown) {
       // Our own abort after a cancel is not an endpoint failure: end the stream

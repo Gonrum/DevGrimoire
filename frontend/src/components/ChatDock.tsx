@@ -313,6 +313,17 @@ export default function ChatDock() {
   const [session, setSession] = useState<ChatSession | null>(null);
   const [draft, setDraft] = useState('');
   const [streaming, setStreaming] = useState<StreamingState | null>(null);
+  /**
+   * The streamed state last turned into a message. The append runs inside a
+   * `setStreaming` updater, which StrictMode calls twice: without this guard the
+   * message showed up twice in dev.
+   */
+  const appendedStreamRef = useRef<StreamingState | null>(null);
+  const appendStreamed = useCallback((s: StreamingState, message: ChatMessage) => {
+    if (appendedStreamRef.current === s) return;
+    appendedStreamRef.current = s;
+    setSession((prev) => prev ? { ...prev, messages: [...prev.messages, message] } : prev);
+  }, []);
   const [error, setError] = useState<string | null>(null);
   const [loadingSession, setLoadingSession] = useState(false);
   const [userLlm, setUserLlm] = useState<UserLlmConfig | null>(null);
@@ -808,9 +819,7 @@ export default function ChatDock() {
         },
         onDone: () => {
           setStreaming((s) => {
-            if (!s) return null;
-            const assistantMsg = streamedAssistantMessage(s);
-            setSession((prev) => prev ? { ...prev, messages: [...prev.messages, assistantMsg] } : prev);
+            if (s) appendStreamed(s, streamedAssistantMessage(s));
             return null;
           });
         },
@@ -820,15 +829,12 @@ export default function ChatDock() {
           // Text streamed before the error stays visible (the server stores it
           // too); the error shows in the banner next to it (T-562).
           setStreaming((s) => {
-            if (s && s.content.trim()) {
-              const assistantMsg = streamedAssistantMessage(s);
-              setSession((prev) => prev ? { ...prev, messages: [...prev.messages, assistantMsg] } : prev);
-            }
+            if (s && s.content.trim()) appendStreamed(s, streamedAssistantMessage(s));
             return null;
           });
         },
     }),
-    [confirmToolCall],
+    [confirmToolCall, appendStreamed],
   );
 
   const runServerStream = useCallback(
@@ -1075,15 +1081,14 @@ export default function ChatDock() {
         });
         setStreaming((s) => {
           if (!s) return null;
-          const assistantMsg: ChatMessage = {
+          appendStreamed(s, {
             role: 'assistant',
             content: s.content,
             timestamp: new Date().toISOString(),
             contextUsed: s.contextRefs.length > 0 ? s.contextRefs : undefined,
             toolCalls: persistedToolCalls.length > 0 ? persistedToolCalls : undefined,
             metrics,
-          };
-          setSession((prev) => prev ? { ...prev, messages: [...prev.messages, assistantMsg] } : prev);
+          });
           return null;
         });
       } else {
@@ -1102,7 +1107,7 @@ export default function ChatDock() {
     // `confirmToolCall` ist `useCallback`-stabil (haengt nur an `writeTools`,
     // das sich einmal beim Laden der Konfiguration aendert) — als Dependency
     // also unbedenklich, keine Neuerzeugung pro Render.
-    [t, confirmToolCall],
+    [t, confirmToolCall, appendStreamed],
   );
 
   const sendMessage = useCallback(async () => {
@@ -1210,17 +1215,16 @@ export default function ChatDock() {
     setStreaming((s) => {
       if (!s) return null;
       if (s.content.trim()) {
-        const assistantMsg: ChatMessage = {
+        appendStreamed(s, {
           role: 'assistant',
           content: s.content + ' …',
           timestamp: new Date().toISOString(),
           contextUsed: s.contextRefs.length > 0 ? s.contextRefs : undefined,
-        };
-        setSession((prev) => prev ? { ...prev, messages: [...prev.messages, assistantMsg] } : prev);
+        });
       }
       return null;
     });
-  }, []);
+  }, [appendStreamed]);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {

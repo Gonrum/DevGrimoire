@@ -8,6 +8,7 @@
  */
 
 import { parseJsonResponse, parseJsonText } from './http-boundary';
+import { readStreamErrorMessage } from '../lib/stream-error';
 
 export interface BrowserLlmMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
@@ -211,6 +212,14 @@ export async function* streamBrowserLlm(req: BrowserLlmRequest): AsyncGenerator<
           parsed = parseJsonText<OpenAiStreamChunk>(data);
         } catch {
           continue;
+        }
+        // An error inside the HTTP-200 stream (LM Studio "Model unloaded",
+        // Ollama OOM, vLLM) fails the turn instead of ending it empty, so the
+        // dock shows the error or falls back to the server (T-562).
+        const streamError = readStreamErrorMessage(parsed);
+        if (streamError) {
+          try { await reader.cancel(); } catch { /* ignore */ }
+          throw new Error(streamError);
         }
         const choice = parsed.choices?.[0];
         if (!choice) continue;

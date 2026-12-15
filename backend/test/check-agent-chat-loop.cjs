@@ -858,7 +858,8 @@ async function main() {
     assert.equal(ofType(res, 'token').map((e) => e.content).join(''), 'Die halbe Antwort');
     const stored = env.appended.filter((m) => m.role === 'assistant');
     assert.equal(stored.length, 1, 'the partial turn is stored');
-    assert.equal(stored[0].content, 'Die halbe Antwort');
+    assert.equal(stored[0].content, 'Die halbe Antwort\n\n[Antwort abgebrochen: Anthropic stream error (overloaded_error): Overloaded]',
+      'marked as cut off for reload and replay');
     assert.deepEqual(stored[0].toolCalls.map((t) => t.id), ['r1']);
   });
 
@@ -877,6 +878,14 @@ async function main() {
     assert.equal(ofType(res, 'error').length, 0, JSON.stringify(res.events));
     assert.equal(ofType(res, 'done').length, 1);
     assert.equal(env.appended.filter((m) => m.role === 'assistant').length, 0);
+  });
+
+  await check('T-562: a successful turn is stored without a cut-off marker', async () => {
+    const env = makeEnv({ ide: false, rounds: [[{ type: 'content', delta: 'Ganz' }, { type: 'finish', reason: 'stop' }]] });
+    await send(env);
+    const stored = env.appended.filter((m) => m.role === 'assistant');
+    assert.equal(stored.length, 1);
+    assert.equal(stored[0].content, 'Ganz');
   });
 
   await check('I1: ws_read of a 50 KB file in the loop -> valid JSON, no generic cut marker', async () => {

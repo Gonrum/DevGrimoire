@@ -88,27 +88,24 @@ const nonEmptyString = (v: unknown): string | undefined => (typeof v === 'string
  * - Anthropic: `{ type: 'error', error: { type: 'overloaded_error', message } }`
  * - OpenAI-compatible (OpenAI, vLLM, Ollama, LM Studio):
  *   `{ error: { message, type?, code?, status? } }` or `{ error: 'text' }`
+ * - legacy vLLM: `{ object: 'error', message, type: 'BadRequestError', code: 400 }`
  *
  * `provider` only labels the message the user ends up seeing.
  */
 export function readStreamError(json: unknown, provider: string): LlmStreamError | undefined {
   if (!isRecord(json)) return undefined;
   const raw = json.error;
-  if (json.type !== 'error' && (raw === undefined || raw === null || raw === false || raw === '')) return undefined;
+  const hasError = isRecord(raw) || nonEmptyString(raw) !== undefined;
+  if (!hasError && json.type !== 'error' && json.object !== 'error') return undefined;
 
-  let message: string | undefined;
-  let type: string | undefined;
-  let code: string | undefined;
-  let status: number | undefined;
-  if (isRecord(raw)) {
-    message = nonEmptyString(raw.message) ?? nonEmptyString(raw.detail);
-    type = nonEmptyString(raw.type);
-    code = nonEmptyString(raw.code);
-    status = readErrorStatus(raw.status, raw.status_code, raw.code, json.status, json.status_code);
-  } else {
-    message = nonEmptyString(raw) ?? nonEmptyString(json.message);
-    status = readErrorStatus(json.status, json.status_code, json.code);
-  }
+  // The fields sit in the nested `error` object, or on the frame itself
+  // (legacy vLLM, Anthropic without a nested object).
+  const src = isRecord(raw) ? raw : json;
+  const message = nonEmptyString(raw) ?? nonEmptyString(src.message) ?? nonEmptyString(src.detail);
+  // `type: 'error'` on the frame is the frame kind, not the error kind.
+  const type = src === json && json.type === 'error' ? undefined : nonEmptyString(src.type);
+  const code = nonEmptyString(src.code);
+  const status = readErrorStatus(src.status, src.status_code, src.code, json.status, json.status_code);
   const label = [...new Set([type, code].filter((x): x is string => x !== undefined))].join(', ');
   const text = `${provider} stream error${label ? ` (${label})` : ''}: ${(message ?? 'unknown error').slice(0, 500)}`;
   return new LlmStreamError(text, classifyStreamError(code, type, status));
