@@ -2024,7 +2024,7 @@
     "streamThinking": "Igor denkt…",
     "streamToolCall": "Tool wird ausgeführt: {{tool}}",
     "streamResponding": "Antwort wird formuliert…",
-    "streamRetry": "Endpunkt antwortet nicht – Versuch {{attempt}}/{{max}} …",
+    "streamRetry": "Fehler beim Endpunkt – Versuch {{attempt}}/{{max}} …",
     "streamRetryFailover": "Anderer Endpunkt – Versuch {{attempt}}/{{max}} …",
     "retry": "Erneut versuchen",
     "metricsTokensPerSec": "tok/s",

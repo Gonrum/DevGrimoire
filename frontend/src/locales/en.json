@@ -2024,7 +2024,7 @@
     "streamThinking": "Igor is thinking…",
     "streamToolCall": "Running tool: {{tool}}",
     "streamResponding": "Composing response…",
-    "streamRetry": "Endpoint not responding – attempt {{attempt}}/{{max}}…",
+    "streamRetry": "Endpoint error – attempt {{attempt}}/{{max}}…",
     "streamRetryFailover": "Another endpoint – attempt {{attempt}}/{{max}}…",
     "retry": "Retry",
     "metricsTokensPerSec": "tok/s",

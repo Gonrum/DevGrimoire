@@ -9,7 +9,7 @@ const { execFileSync } = require('node:child_process');
 const root = path.join(__dirname, '..');
 const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-chat-links-'));
 try {
-  execFileSync('npx', ['tsc', 'src/lib/chat-place.ts', 'src/lib/entity-links.ts', '--outDir', outDir, '--module', 'commonjs', '--target', 'ES2020', '--skipLibCheck'],
+  execFileSync('npx', ['tsc', 'src/lib/chat-place.ts', 'src/lib/entity-links.ts', 'src/lib/repeated-question.ts', '--outDir', outDir, '--module', 'commonjs', '--target', 'ES2020', '--skipLibCheck'],
     { cwd: root, stdio: 'pipe' });
 } catch (err) {
   console.error('tsc compilation failed:');
@@ -18,6 +18,7 @@ try {
 }
 const place = require(path.join(outDir, 'chat-place.js'));
 const links = require(path.join(outDir, 'entity-links.js'));
+const repeated = require(path.join(outDir, 'repeated-question.js'));
 
 let failures = 0;
 function check(label, fn) {
@@ -29,6 +30,21 @@ function check(label, fn) {
 const P = '69c12580c01a0739c142f1c0';
 const C = '69c12580c01a0739c142f1c1';
 const ID = '69c12580c01a0739c142f1c2';
+
+check('repeatsUnansweredQuestion (T-559)', () => {
+  const q = (content, extra = {}) => ({ role: 'user', content, ...extra });
+  const r = repeated.repeatsUnansweredQuestion;
+  assert.equal(r([q('a')], q('a')), true, 'resend of an unanswered question');
+  assert.equal(r([q('a'), { role: 'assistant', content: 'x' }], q('a')), false, 'answered: a new question');
+  assert.equal(r([q('a')], q('b')), false);
+  assert.equal(r([], q('a')), false);
+  assert.equal(r([q('a', { attachments: [{ attachmentId: '1' }] })], q('a', { attachments: [{ attachmentId: '1' }] })), true);
+  assert.equal(r([q('a', { attachments: [{ attachmentId: '1' }] })], q('a')), false, 'attachments differ');
+  assert.equal(r([q('a', { place: { projectId: P } })], q('a', { place: { projectId: C } })), false, 'place differs');
+  const sel = { kind: 'selection', path: 'a.js', startLine: 1, endLine: 2, text: 'x' };
+  assert.equal(r([q('a', { codeRefs: [sel] })], q('a', { codeRefs: [{ ...sel }] })), true, 'IDE: same code refs');
+  assert.equal(r([q('a', { codeRefs: [sel] })], q('a', { codeRefs: [{ ...sel, endLine: 3 }] })), false);
+});
 
 check('placeFromLocation', () => {
   assert.deepEqual(place.placeFromLocation(`/projects/${P}`, '?tab=todos'), { projectId: P, page: 'todos' });

@@ -21,6 +21,8 @@
  *    retry after a cancel or committed output; the health circuit cannot cut
  *    the sequence short; a busy endpoint is waited for, not counted; the
  *    client learns about each retry and the pause keeps the turn alive.
+ *    Deterministic failures (4xx except 408/429, configuration) are not
+ *    retried; a registry error while waiting does not restart the job.
  *
  * Real LlmClient + ChatRunner + StreamRelay + BalancerGateway; `fetch` is a
  * scripted fake. No network, no Redis. Loads from dist/ (run `npm run build`).
@@ -57,6 +59,7 @@ const { BalancerGateway } = loadCompiled('balancer/balancer-gateway.service.js')
 const { GatewayProcessor, CHAT_ATTEMPTS_PER_ENDPOINT } = loadCompiled('balancer/gateway.processor.js');
 const { EndpointAllocator } = loadCompiled('balancer/endpoint-allocator.service.js');
 const { LlmHealthService } = loadCompiled('balancer/llm-health.service.js');
+const { LlmHttpError, LlmConfigError, isTransientLlmError } = loadCompiled('balancer/llm-errors.js');
 const { progressIntervalMs } = loadCompiled('balancer/chat-runner.service.js');
 
 const enc = new TextEncoder();
@@ -433,6 +436,7 @@ function healthAndUsageHarness(run) {
   const allocator = {
     acquire: async (_p, f) => (f && f.exclude && f.exclude.has('a') ? null : slot),
     acquireEndpoint: async () => slot,
+    inFlight: () => 0,
     release() {},
   };
   const health = { success: 0, failure: 0, recordSuccess() { this.success += 1; }, recordFailure() { this.failure += 1; } };
@@ -488,7 +492,15 @@ const SLOT_DEF = (id) => ({ id, provider: 'openai-compatible', baseUrl: `http://
  */
 function retryHarness(run, ids = ['a'], health = new LlmHealthService()) {
   const relay = new StreamRelay();
-  const endpoints = { listForPool: async () => ids.map(SLOT_DEF), getDecryptedApiKey: async () => null };
+  const registry = { calls: 0, ids, failNext: 0 };
+  const endpoints = {
+    listForPool: async () => {
+      registry.calls += 1;
+      if (registry.failNext > 0) { registry.failNext -= 1; throw new Error('mongo failover'); }
+      return registry.ids.map(SLOT_DEF);
+    },
+    getDecryptedApiKey: async () => null,
+  };
   const allocator = new EndpointAllocator(endpoints, health);
   const runs = [];
   const usage = [];
@@ -497,7 +509,7 @@ function retryHarness(run, ids = ['a'], health = new LlmHealthService()) {
   const events = [];
   const subscribe = (jobId, onEvent) => relay.subscribe(jobId).subscribe({ next: (e) => { events.push(e); onEvent?.(e); } });
   const processJob = (jobId, purpose = 'chat') => proc.process({ id: jobId, token: 't', timestamp: Date.now(), data: { purpose, payload: {} } });
-  return { relay, allocator, health, runs, usage, events, subscribe, processJob };
+  return { relay, allocator, health, runs, usage, events, subscribe, processJob, registry };
 }
 const retriesOf = (events) => events.filter((e) => e.type === 'retry');
 
@@ -619,6 +631,7 @@ async function embeddingStaysSingleAttempt() {
 
 async function busyEndpointIsWaitedFor() {
   let heldUntil = 0;
+  let callsBefore = 0;
   const h = retryHarness(async (r, jobId, _s, n) => {
     if (n === 1) throw new Error('first try failed');
     r.publish(jobId, { type: 'done', usage: {} });
@@ -628,16 +641,102 @@ async function busyEndpointIsWaitedFor() {
     if (e.type !== 'retry') return;
     void h.allocator.acquireEndpoint('chat', 'a').then((slot) => {
       assert.equal(typeof slot, 'object', 'the slot must be free after the failed attempt');
-      heldUntil = Date.now() + 300;
-      setTimeout(() => h.allocator.release('a'), 300);
+      heldUntil = Date.now() + 1200;
+      callsBefore = h.registry.calls;
+      setTimeout(() => h.allocator.release('a'), 1200);
     });
   });
   await h.processJob('job-b');
   assert.deepEqual(h.runs, ['a', 'a']);
   assert.ok(Date.now() >= heldUntil, 'the retry waited for the busy slot');
+  // ~5 polls while busy, but the registry is only asked when the slot count drops.
+  assert.ok(h.registry.calls - callsBefore <= 3, `registry asked ${h.registry.calls - callsBefore} times while waiting`);
   assert.deepEqual(h.usage, ['error', 'ok'], 'waiting for a busy slot is not a failure');
   assert.ok(h.events.some((e) => e.type === 'done'));
   assert.equal(h.allocator.inFlight('a'), 0);
+}
+
+function classifiesErrors() {
+  const invalidUrl = new TypeError('Failed to parse URL from nope');
+  invalidUrl.cause = { code: 'ERR_INVALID_URL' };
+  const network = new TypeError('fetch failed');
+  network.cause = { code: 'ECONNREFUSED' };
+  for (const [err, transient] of [
+    [new LlmHttpError('x', 400), false], [new LlmHttpError('x', 401), false], [new LlmHttpError('x', 403), false],
+    [new LlmHttpError('x', 404), false], [new LlmHttpError('x', 422), false],
+    [new LlmConfigError('Anthropic-Provider benötigt einen API-Key'), false], [invalidUrl, false],
+    [new LlmHttpError('x', 408), true], [new LlmHttpError('x', 429), true], [new LlmHttpError('x', 500), true],
+    [new LlmHttpError('x', 503), true], [network, true], [new Error('no response from model within 290 s'), true],
+  ]) {
+    assert.equal(isTransientLlmError(err), transient, `${err.name} ${err.status ?? err.message}`);
+  }
+}
+
+async function attemptsFor(makeErr, ids = ['a']) {
+  const h = retryHarness(async () => { throw makeErr(); }, ids);
+  h.subscribe('job-k');
+  await h.processJob('job-k');
+  return h;
+}
+
+async function deterministicErrorsAreNotRetried() {
+  for (const make of [
+    () => new LlmHttpError('OpenAI-protocol API failed (400): context length exceeded', 400),
+    () => new LlmHttpError('OpenAI-protocol API failed (401): bad key', 401),
+    () => new LlmConfigError('OpenAI-Provider benötigt einen API-Key'),
+  ]) {
+    const h = await attemptsFor(make);
+    assert.deepEqual(h.runs, ['a'], `${make().message}: exactly one attempt`);
+    assert.equal(retriesOf(h.events).length, 0, 'no retry event');
+    assert.ok(h.events.some((e) => e.type === 'error' && e.status === 502));
+    assert.equal(h.health.isHealthy('a'), true, 'one failure, as before T-559, does not open the circuit');
+  }
+  // Fails over right away (one attempt per endpoint, as before).
+  const two = await attemptsFor(() => new LlmHttpError('x (400)', 400), ['a', 'b']);
+  assert.deepEqual(two.runs, ['a', 'b']);
+}
+
+async function transientErrorsAreRetried() {
+  for (const make of [
+    () => new LlmHttpError('x (429)', 429),
+    () => new LlmHttpError('x (408)', 408),
+    () => new LlmHttpError('x (503)', 503),
+    () => { const e = new TypeError('fetch failed'); e.cause = { code: 'ECONNREFUSED' }; return e; },
+    () => new Error('no response from model within 290 s'),
+  ]) {
+    const h = await attemptsFor(make);
+    assert.deepEqual(h.runs, ['a', 'a', 'a'], `${make().message}: three attempts`);
+  }
+}
+
+async function endpointGoneDuringRetry() {
+  // The endpoint is disabled while its first attempt runs.
+  const h = retryHarness(async () => { h.registry.ids = []; throw new Error('first try failed'); });
+  h.subscribe('job-gone');
+  await h.processJob('job-gone');
+  assert.deepEqual(h.runs, ['a'], 'the planned attempt cannot start');
+  const err = h.events.find((e) => e.type === 'error');
+  assert.ok(err && /nicht mehr verfügbar/.test(err.message), `final error names the reason: ${JSON.stringify(err)}`);
+}
+
+async function registryErrorDuringWaitDoesNotRestart() {
+  const h = retryHarness(async (r, jobId, _s, n) => {
+    if (n === 1) { h.registry.failNext = 2; throw new Error('first try failed'); }
+    r.publish(jobId, { type: 'done', usage: {} });
+  });
+  h.subscribe('job-mf');
+  await h.processJob('job-mf'); // must resolve, not reject (a rejection restarts the BullMQ job)
+  assert.deepEqual(h.runs, ['a', 'a']);
+  assert.ok(h.events.some((e) => e.type === 'done'));
+}
+
+async function acquireErrorAfterAttemptEndsTurn() {
+  const h = retryHarness(async () => { h.registry.failNext = 100; throw new LlmHttpError('x (400)', 400); }, ['a', 'b']);
+  h.subscribe('job-ae');
+  await h.processJob('job-ae'); // resolves with an error event instead of throwing
+  assert.deepEqual(h.runs, ['a']);
+  const err = h.events.find((e) => e.type === 'error');
+  assert.ok(err && err.status === 502 && /mongo failover/.test(err.message), JSON.stringify(err));
 }
 
 async function retryReachesClientAndPauseStaysAlive() {
@@ -688,6 +787,12 @@ async function okTurnStillCounts() {
     ['embedding keeps a single attempt per endpoint (T-559)', embeddingStaysSingleAttempt],
     ['chat: a busy endpoint is waited for on retry, not counted (T-559)', busyEndpointIsWaitedFor],
     ['chat: the client sees the retry and the pause outlives the idle window (T-559)', retryReachesClientAndPauseStaysAlive],
+    ['error classification: 4xx/config permanent, 408/429/5xx/network/timeout transient', classifiesErrors],
+    ['chat: 400/401/missing key -> one attempt, no retry (T-559)', deterministicErrorsAreNotRetried],
+    ['chat: 429/408/5xx/network/timeout -> three attempts (T-559)', transientErrorsAreRetried],
+    ['chat: endpoint gone before the retry -> clear reason, no restart (T-559)', endpointGoneDuringRetry],
+    ['chat: a registry error while waiting does not restart the job (T-559)', registryErrorDuringWaitDoesNotRestart],
+    ['chat: an acquire error after an attempt ends the turn instead of restarting it (T-559)', acquireErrorAfterAttemptEndsTurn],
     ['openai tool call streaming longer than the idle window', () => slowToolCallDoesNotIdleOut('openai-compatible', openAiToolChunks(20))],
     ['anthropic tool call streaming longer than the idle window', () => slowToolCallDoesNotIdleOut('anthropic', anthropicToolChunks(20))],
     ['cancel aborts the upstream request and frees the worker', cancelAbortsUpstream],

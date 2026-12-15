@@ -10,6 +10,7 @@ import { LlmUsageService } from './llm-usage.service';
 import { StreamRelay } from './stream-relay.service';
 import { ChatRunner, hasCommittedOutput, progressIntervalMs, readChatJobPayload } from './chat-runner.service';
 import { errorMessage } from '../common/narrow';
+import { isTransientLlmError } from './llm-errors';
 
 /**
  * Wie lange ein Job auf einen freien, gesunden Endpunkt wartet (H-19).
@@ -43,6 +44,9 @@ export function chatRetryDelayMs(): number {
 
 /** Poll step while pausing or waiting for the endpoint's slot during a retry. */
 const RETRY_POLL_MS = 250;
+
+/** While waiting for a busy endpoint, ask the registry at least this often. */
+const REGISTRY_RECHECK_MS = 5_000;
 
 const sleep = (ms: number): Promise<void> => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
 
@@ -99,8 +103,16 @@ export class GatewayProcessor extends WorkerHost {
   /**
    * Leases the endpoint of the previous attempt again (T-559). The health
    * check is bypassed (see `acquireEndpoint`); a full endpoint is waited for
-   * like a full pool, bounded by MAX_QUEUE_WAIT_MS. Null when the client
-   * cancelled, the endpoint left the pool, or the wait ran out.
+   * like a full pool, bounded by MAX_QUEUE_WAIT_MS.
+   *
+   * Waiting is cheap: the registry (Mongo) is asked again only when the
+   * endpoint's in-memory slot count dropped or every REGISTRY_RECHECK_MS, not
+   * on every poll. A registry error counts as "busy" for this wait — it must
+   * not escape `process()`, where BullMQ would restart the job with fresh
+   * attempt counters.
+   *
+   * Result: the slot, or why there is none — `cancelled` (client gone),
+   * `gone` (endpoint left the pool), `busy` (still full when the wait ran out).
    */
   private async reacquire(
     jobId: string,
@@ -108,14 +120,28 @@ export class GatewayProcessor extends WorkerHost {
     endpointId: string,
     requireVision: boolean | undefined,
     tick: () => void,
-  ): Promise<Slot | null> {
+  ): Promise<Slot | 'cancelled' | 'gone' | 'busy'> {
     const deadline = Date.now() + MAX_QUEUE_WAIT_MS;
+    let askedAt = 0;
+    let inFlightWhenAsked = Number.POSITIVE_INFINITY;
     for (;;) {
-      if (this.relay.isCancelled(jobId)) return null;
-      const r = await this.allocator.acquireEndpoint(purpose, endpointId, { requireVision });
-      if (r !== 'busy' && r !== 'gone') return r;
-      if (r === 'gone' || Date.now() >= deadline) return null;
-      if (!(await this.pauseAlive(jobId, RETRY_POLL_MS, tick))) return null;
+      if (this.relay.isCancelled(jobId)) return 'cancelled';
+      const inFlight = this.allocator.inFlight(endpointId);
+      if (inFlight < inFlightWhenAsked || Date.now() - askedAt >= REGISTRY_RECHECK_MS) {
+        askedAt = Date.now();
+        inFlightWhenAsked = inFlight;
+        try {
+          const r = await this.allocator.acquireEndpoint(purpose, endpointId, { requireVision });
+          if (r === 'gone') return 'gone';
+          if (r !== 'busy') return r;
+        } catch (err: unknown) {
+          this.logger.warn(`retry lease on ${endpointId} failed (treated as busy): ${errorMessage(err)}`);
+          // Ask again in about a second, not only at the next regular recheck.
+          askedAt = Date.now() - REGISTRY_RECHECK_MS + 1_000;
+        }
+      }
+      if (Date.now() >= deadline) return 'busy';
+      if (!(await this.pauseAlive(jobId, RETRY_POLL_MS, tick))) return 'cancelled';
     }
   }
 
@@ -142,16 +168,30 @@ export class GatewayProcessor extends WorkerHost {
       if (retry) {
         const planned: { endpointId: string; attempt: number } = retry;
         retry = null;
-        slot = await this.reacquire(jobId, purpose, planned.endpointId, requireVision, tick);
-        if (!slot) {
-          if (this.relay.isCancelled(jobId)) { publishCancelled(); return; }
-          // The endpoint left the pool or stayed full: give up on it, not a health failure.
+        const leased = await this.reacquire(jobId, purpose, planned.endpointId, requireVision, tick);
+        if (leased === 'cancelled') { publishCancelled(); return; }
+        if (leased === 'gone' || leased === 'busy') {
+          // The planned attempt cannot run: it counts as failed and the job
+          // moves on to the next endpoint (or ends with this reason). Not a
+          // health failure — the endpoint did not answer wrongly.
+          lastErrMessage = leased === 'busy'
+            ? `Endpunkt nach ${Math.round(MAX_QUEUE_WAIT_MS / 1000)} s weiterhin belegt (Versuch ${planned.attempt}/${maxAttempts} nicht gestartet)`
+            : `Endpunkt nicht mehr verfügbar (Versuch ${planned.attempt}/${maxAttempts} nicht gestartet)`;
           tried.add(planned.endpointId);
           continue;
         }
+        slot = leased;
         attempt = planned.attempt;
       } else {
-        slot = await this.allocator.acquire(purpose, { requireVision, exclude: tried });
+        try {
+          slot = await this.allocator.acquire(purpose, { requireVision, exclude: tried });
+        } catch (err: unknown) {
+          // Before the first attempt BullMQ may retry the whole job as before;
+          // afterwards a restart would reset the attempt counters (T-559).
+          if (lastErrMessage === null) throw err;
+          this.relay.publish(jobId, { type: 'error', status: 502, message: `${lastErrMessage} (danach: ${errorMessage(err)})` });
+          return;
+        }
       }
       if (!slot) {
         if (tried.size === 0) {
@@ -243,7 +283,9 @@ export class GatewayProcessor extends WorkerHost {
           this.relay.publish(jobId, { type: 'error', status: 502, message: lastErrMessage });
           return;
         }
-        if (attempt < maxAttempts) {
+        // Deterministic failures (HTTP 4xx except 408/429, configuration)
+        // would only fail again: fail over at once, as before T-559.
+        if (attempt < maxAttempts && isTransientLlmError(err)) {
           // Same endpoint again after a short pause (T-559). Every failed
           // attempt counts for the health circuit above; the retry itself
           // bypasses it (`reacquire`), so the circuit protects other jobs

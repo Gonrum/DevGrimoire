@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { LlmProviderKind, TokenUsage, parseUsage } from './balancer.types';
 import { isRecord } from '../common/narrow';
+import { LlmConfigError, LlmHttpError } from './llm-errors';
 import {
   parseJsonRecord,
   readAnthropicStreamEvent,
@@ -168,7 +169,7 @@ export class LlmClient {
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (!res.ok) {
-        throw new Error(`Ollama embed failed (${res.status}): ${await res.text()}`);
+        throw new LlmHttpError(`Ollama embed failed (${res.status}): ${await res.text()}`, res.status);
       }
       // Vorher `data.embeddings[0]` auf einem als `number[][]` behaupteten Body:
       // liefert der Anbieter `embeddings: []`, war das Ergebnis `undefined` in
@@ -188,7 +189,7 @@ export class LlmClient {
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) {
-      throw new Error(`Embedding API failed (${res.status}): ${await res.text()}`);
+      throw new LlmHttpError(`Embedding API failed (${res.status}): ${await res.text()}`, res.status);
     }
     const vector = readEmbeddingVector(await res.json());
     if (!vector) {
@@ -261,7 +262,7 @@ export class LlmClient {
     });
     if (!res.ok || !res.body) {
       const text = await res.text().catch(() => '');
-      throw new Error(`OpenAI-protocol API failed (${res.status}): ${text.slice(0, 200)}`);
+      throw new LlmHttpError(`OpenAI-protocol API failed (${res.status}): ${text.slice(0, 200)}`, res.status);
     }
 
     const toolCallAcc = new Map<number, { id: string; name: string; arguments: string }>();
@@ -341,7 +342,7 @@ export class LlmClient {
    * chat-llm.service.ts (`streamAnthropicWithTools`).
    */
   async *chatStreamAnthropicTools(o: ChatToolCallOpts): AsyncIterable<ChatStreamEvent> {
-    if (!o.apiKey) throw new Error('Anthropic-Provider benötigt einen API-Key');
+    if (!o.apiKey) throw new LlmConfigError('Anthropic-Provider benötigt einen API-Key');
 
     type AnthropicTextBlock = { type: 'text'; text: string };
     type AnthropicImageBlock = {
@@ -495,7 +496,7 @@ export class LlmClient {
     });
     if (!res.ok || !res.body) {
       const text = await res.text().catch(() => '');
-      throw new Error(`Anthropic API failed (${res.status}): ${text.slice(0, 200)}`);
+      throw new LlmHttpError(`Anthropic API failed (${res.status}): ${text.slice(0, 200)}`, res.status);
     }
 
     // Streaming protocol: per index, content_block_start declares the block type
@@ -611,19 +612,19 @@ export class LlmClient {
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     let url: string;
     if (o.provider === 'anthropic') {
-      if (!o.apiKey) throw new Error('Anthropic-Provider benötigt einen API-Key');
+      if (!o.apiKey) throw new LlmConfigError('Anthropic-Provider benötigt einen API-Key');
       url = `${o.baseUrl}/v1/messages`;
       headers['x-api-key'] = o.apiKey;
       headers['anthropic-version'] = ANTHROPIC_VERSION;
     } else {
-      if (o.provider === 'openai' && !o.apiKey) throw new Error('OpenAI-Provider benötigt einen API-Key');
+      if (o.provider === 'openai' && !o.apiKey) throw new LlmConfigError('OpenAI-Provider benötigt einen API-Key');
       url = `${o.baseUrl}/v1/chat/completions`;
       if (o.apiKey) headers['authorization'] = `Bearer ${o.apiKey}`;
     }
     const timeoutSignal = AbortSignal.timeout(Math.max(1, o.timeoutMs ?? 300_000));
     const signal = o.signal ? AbortSignal.any([o.signal, timeoutSignal]) : timeoutSignal;
     const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(o.body), signal });
-    if (!res.ok) throw new Error(`upstream HTTP ${res.status}: ${await res.text().catch(() => '')}`);
+    if (!res.ok) throw new LlmHttpError(`upstream HTTP ${res.status}: ${await res.text().catch(() => '')}`, res.status);
     const parsed: unknown = await res.json();
     // Ein JSON-Array oder Skalar hatte vorher als `Record<string, unknown>`
     // gegolten; der Aufrufer lief dann in ein nichtssagendes
@@ -667,7 +668,7 @@ export class LlmClient {
 
   private async *streamOpenAI(o: ChatCallOpts): AsyncIterable<string> {
     if (o.provider === 'openai' && !o.apiKey) {
-      throw new Error('OpenAI-Provider benötigt einen API-Key');
+      throw new LlmConfigError('OpenAI-Provider benötigt einen API-Key');
     }
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (o.apiKey) headers.Authorization = `Bearer ${o.apiKey}`;
@@ -685,7 +686,7 @@ export class LlmClient {
     });
     if (!res.ok || !res.body) {
       const text = await res.text().catch(() => '');
-      throw new Error(`OpenAI-protocol API failed (${res.status}): ${text.slice(0, 200)}`);
+      throw new LlmHttpError(`OpenAI-protocol API failed (${res.status}): ${text.slice(0, 200)}`, res.status);
     }
     yield* this.parseSseStream(res.body, (data) => {
       if (data === '[DONE]') return null;
@@ -699,7 +700,7 @@ export class LlmClient {
    * are `content_block_delta` with `delta.type === 'text_delta'`.
    */
   private async *streamAnthropic(o: ChatCallOpts): AsyncIterable<string> {
-    if (!o.apiKey) throw new Error('Anthropic-Provider benötigt einen API-Key');
+    if (!o.apiKey) throw new LlmConfigError('Anthropic-Provider benötigt einen API-Key');
 
     const systemParts: string[] = [];
     type AnthropicContentBlock =
@@ -761,7 +762,7 @@ export class LlmClient {
     });
     if (!res.ok || !res.body) {
       const text = await res.text().catch(() => '');
-      throw new Error(`Anthropic API failed (${res.status}): ${text.slice(0, 200)}`);
+      throw new LlmHttpError(`Anthropic API failed (${res.status}): ${text.slice(0, 200)}`, res.status);
     }
 
     yield* this.parseSseStream(res.body, (data) => {

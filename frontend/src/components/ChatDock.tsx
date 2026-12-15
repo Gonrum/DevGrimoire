@@ -26,6 +26,7 @@ import Button from './ui/Button';
 import { ChatSessionList } from './chat/ChatSessionList';
 import { placeFromLocation, type ChatPlaceInput } from '../lib/chat-place';
 import { parseOpenLink } from '../lib/entity-links';
+import { repeatsUnansweredQuestion } from '../lib/repeated-question';
 
 /** The user's last dock conversation (one per user, not per project). */
 const LAST_DOCK_SESSION_KEY = 'chat.lastDockSession';
@@ -114,19 +115,6 @@ function ChatAttachmentImage({ src, alt }: { src: string; alt: string }) {
 
 function isImageFile(file: File): boolean {
   return file.type.startsWith('image/');
-}
-
-/**
- * Resending the question of a turn that got no answer retries that turn: the
- * server does not store it again (T-559), so the dock does not show it twice
- * either. Mirrors `repeatsUnansweredQuestion` in the backend.
- */
-function repeatsUnansweredQuestion(messages: ChatMessage[], next: ChatMessage): boolean {
-  const last = messages[messages.length - 1];
-  if (!last || last.role !== 'user' || last.content !== next.content) return false;
-  const ids = (m: ChatMessage) => (m.attachments ?? []).map((a) => a.attachmentId).join('\n');
-  const place = (m: ChatMessage) => `${m.place?.projectId ?? ''}|${m.place?.customerId ?? ''}`;
-  return ids(last) === ids(next) && place(last) === place(next);
 }
 
 function streamingStatusKey(phase: StreamingPhase): string {
@@ -310,6 +298,12 @@ export default function ChatDock() {
   /** Dismissible info line (browser fallback, dropped attachments). */
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const [retryDraft, setRetryDraft] = useState<string | null>(null);
+  /**
+   * Attachments of the last sent message. "Retry" puts them back with the
+   * text, so the resent question is the same question — the server then
+   * reuses the stored one instead of storing it twice (T-559).
+   */
+  const lastSentAttachmentsRef = useRef<PendingAttachment[]>([]);
   const [briefingMode, setBriefingMode] = useState(false);
   /*
    * Namen der schreibenden Tools, vom Backend geliefert (T-415). Kommt die
@@ -1127,6 +1121,7 @@ export default function ChatDock() {
         }))
       : undefined;
 
+    lastSentAttachmentsRef.current = readyAttachments;
     setDraft('');
     setError(null);
     setRetryDraft(null);
@@ -1424,6 +1419,18 @@ export default function ChatDock() {
                       type="button"
                       onClick={() => {
                         setDraft(retryDraft);
+                        // Same attachments again (preview URLs were revoked on send).
+                        const resend = lastSentAttachmentsRef.current;
+                        setPendingAttachments((prev) => [
+                          ...prev,
+                          ...resend
+                            .filter((p) => !prev.some((q) => q.attachmentId === p.attachmentId))
+                            .map((p) => ({
+                              ...p,
+                              tempId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                              objectUrl: isImageFile(p.file) ? URL.createObjectURL(p.file) : undefined,
+                            })),
+                        ]);
                         setError(null);
                         setRetryDraft(null);
                         setTimeout(() => textareaRef.current?.focus(), 0);

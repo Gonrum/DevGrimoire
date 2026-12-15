@@ -569,6 +569,15 @@ async function main() {
     ]);
   });
 
+  await check('persist (browser mode) after a failed server turn stores the question once (T-559)', async () => {
+    const env = makeEnv({ rounds: [[{ throw: 'down' }]] });
+    await send(env, { content: 'Frage', place: { projectId: A } });
+    await asActor(() => env.c.persistMessage(String(env.session._id), {
+      userContent: 'Frage', assistantContent: 'Antwort', place: { projectId: A },
+    }, fakeReq()));
+    assert.deepEqual(env.session.messages.map((m) => [m.role, m.content]), [['user', 'Frage'], ['assistant', 'Antwort']]);
+  });
+
   await check('a worker retry reaches the client as SSE retry (T-559)', async () => {
     const info = { attempt: 2, maxAttempts: 3, reason: 'first byte timeout', failover: false };
     const env = makeEnv({ rounds: [[{ retry: info }, { type: 'content', delta: 'ok' }, { type: 'finish', reason: 'stop' }]] });

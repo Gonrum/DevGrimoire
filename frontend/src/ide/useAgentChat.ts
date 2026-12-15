@@ -16,6 +16,7 @@ import type { StreamingPhase } from '../components/ChatDock';
 import { errorMessage, isRecord, optionOr } from '../lib/narrow';
 import { codeRefLabel, type ChatCodeRef } from './code-refs';
 import { useIdeStore } from './ide-store';
+import { repeatsUnansweredQuestion } from '../lib/repeated-question';
 
 const PHASES = ['queued', 'context', 'thinking', 'tool_call', 'responding'] as const satisfies readonly StreamingPhase[];
 
@@ -336,7 +337,10 @@ export function useAgentChat(context: AgentChatContext, hooks: AgentChatHooks = 
     }
     const sessionId = current._id;
     const userMessage: ChatMessage = { role: 'user', content: text, timestamp: new Date().toISOString(), ...(refs ? { codeRefs: refs } : {}) };
-    setSession((prev) => (prev && prev._id === sessionId ? { ...prev, messages: [...prev.messages, userMessage] } : prev));
+    // A resent unanswered question is not stored twice by the server (T-559); show it once too.
+    setSession((prev) => (prev && prev._id === sessionId
+      ? { ...prev, messages: repeatsUnansweredQuestion(prev.messages, userMessage) ? prev.messages : [...prev.messages, userMessage] }
+      : prev));
     onAccepted?.();
     const abort = new AbortController();
     abortRef.current = abort;
