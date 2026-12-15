@@ -6,7 +6,6 @@ const { spawn } = require('child_process');
 const { StringDecoder } = require('string_decoder');
 const crypto = require('crypto');
 const fs = require('fs');
-const os = require('os');
 const fsp = require('fs/promises');
 const path = require('path');
 const { WebSocketServer } = require('ws');
@@ -367,96 +366,95 @@ app.get('/health', (_req, res) => {
 });
 
 /*
- * Git credentials (T-541). The token used to be embedded in the clone URL
- * (`https://x-access-token:<TOKEN>@host/...`), so git stored it as the
- * `origin` URL in `.git/config`, readable by every command in the workspace.
- * Now the remote URL is always credential-free and the token reaches git only
- * through the ENVIRONMENT of the one git process that needs it, via the
- * credential helper `git-credential-dg.sh`, bound to one host and https.
- * Env rather than argv: argv is visible to every user in `ps`,
- * `/proc/<pid>/environ` only to the same uid and only while that git process
- * runs (known limit: the workspace user IS that uid). Nothing is written to
- * disk.
+ * Git and credentials (T-541, T-545). The sidecar never holds a Git token.
  *
- * The workspace's own git configuration is attacker-controlled (any command
- * in the workspace can write `.git/config`, `.git/info/attributes` and
- * `~/.gitconfig`). So no git process that carries the token may read it:
- *   - /clone clones with `--no-checkout` under the token and global/system
- *     config disabled (the new repo's config is git's own), then checks out
- *     in a second process WITHOUT any credential in the env;
- *   - /pull fetches through a throw-away git dir with a clean config that
- *     writes straight into the workspace's object store, then fast-forwards
- *     in the workspace in a second process WITHOUT any credential.
- * Filters, hooks, uploadpack, askpass, proxies or insteadOf planted in the
- * workspace therefore never run next to the token.
+ * Everything here runs under the same UID as the workspace's own processes
+ * (terminal, workspace_exec, IDE agent), so a token in one of its git
+ * processes could be read from /proc while it runs. Authenticated remote work
+ * therefore happens in the separate git service (git-service.js, own
+ * container and UID); it leaves its result in a stage under STAGING_ROOT,
+ * which this container mounts read-only. /clone and /pull with `stageId`
+ * take the objects over from there with plain local git. Without `stageId`
+ * they run against the remote directly, with no credential at all.
+ *
+ * The remote URL in `.git/config` is always credential-free. A request that
+ * still carries `auth` or userinfo in the URL is refused: that credential
+ * belongs to the git service.
  */
-const GIT_CREDENTIAL_HELPER = path.join(__dirname, 'git-credential-dg.sh');
-const GIT_CREDENTIAL_MAX_LEN = 4096;
-// Test-only escape hatch: lets the checks use a local plain-http git server.
-// Never set in production; without it credentials only ever go over https.
-const GIT_ALLOW_HTTP = process.env.DG_GIT_ALLOW_HTTP === '1';
+const STAGING_ROOT = process.env.STAGING_ROOT || '/staging';
+const STAGE_ID_PATTERN = /^dg-stage-[a-f0-9]{24}$/;
 const GIT_REF_PATTERN = /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/;
-
-function shellSingleQuote(value) {
-  return `'${value.replace(/'/g, `'\\''`)}'`;
-}
+const SHA_PATTERN = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
 /**
- * `-c` options for the one git process that carries a credential. The empty
- * `credential.helper=` resets every helper configured so far before our
- * env-only helper is added; only https (plus http in test mode) is allowed as
- * a transport, so `ext::`, `file://`, ssh and friends cannot be reached
- * through a rewritten URL.
+ * `-c` options for git talking to a remote without any credential: no
+ * helper, no askpass, only http(s) as transport, no hooks.
  */
-function gitCredentialArgs({ allowHttp }) {
+function gitRemoteArgs() {
   return [
     '-c', 'protocol.allow=never',
     '-c', 'protocol.https.allow=always',
-    ...(allowHttp ? ['-c', 'protocol.http.allow=always'] : []),
+    '-c', 'protocol.http.allow=always',
     '-c', 'credential.helper=',
-    '-c', `credential.helper=!${shellSingleQuote(GIT_CREDENTIAL_HELPER)}`,
     '-c', 'core.askPass=',
     '-c', 'core.sshCommand=',
     '-c', 'core.hooksPath=/dev/null',
     '-c', 'core.fsmonitor=false',
-    '-c', 'http.proxy=',
-    '-c', 'http.sslVerify=true',
-    '-c', 'gc.auto=0',
-    '-c', 'maintenance.auto=false',
-    '-c', 'fetch.writeCommitGraph=false',
   ];
 }
 
-/** Env for that process: no global/system config, plus the one credential. */
-function gitCredentialEnv(credentials) {
-  return {
-    GIT_CONFIG_GLOBAL: '/dev/null',
-    GIT_CONFIG_SYSTEM: '/dev/null',
-    GIT_CONFIG_NOSYSTEM: '1',
-    ...(GIT_ALLOW_HTTP ? { DG_GIT_ALLOW_HTTP: '1' } : {}),
-    ...(credentials ? {
-      DG_GIT_HOST: credentials.host,
-      DG_GIT_USERNAME: credentials.username || 'oauth2',
-      DG_GIT_PASSWORD: credentials.password,
-    } : {}),
-  };
+/**
+ * `-c` options for git reading a stage: only the local file transport.
+ * The stage is owned by the git service's UID, so git's ownership check
+ * refuses it unless it is trusted explicitly; that has to happen in the
+ * `upload-pack` process itself, because the local transport clears
+ * GIT_CONFIG_PARAMETERS (and with it every `-c`) for that child. The repo
+ * path is fixed by stageRepo() (STAGE_ID_PATTERN), quoting is belt and braces.
+ */
+function gitStageArgs() {
+  return [
+    '-c', 'protocol.allow=never',
+    '-c', 'protocol.file.allow=always',
+    '-c', 'credential.helper=',
+    '-c', 'core.hooksPath=/dev/null',
+  ];
 }
 
-/** True for a string git's credential protocol can carry (no NUL/CR/LF). */
-function isCredentialValue(value, maxLen) {
-  return typeof value === 'string' && value.length > 0 && value.length <= maxLen && !/[\0\r\n]/.test(value);
+function stageUploadPack(stageRepo) {
+  return `--upload-pack=git -c safe.directory='${stageRepo.replace(/'/g, `'\\''`)}' upload-pack`;
 }
 
-/** May a credential for `host` be sent to `url`? Only https on that host. */
-function credentialTransportOk(url, host) {
-  let parsed;
+/** Env without global/system git config, as for the git service. */
+function gitIsolatedEnv() {
+  return { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+}
+
+/**
+ * Bare repository of a finished stage, or null. The stage id comes from the
+ * backend; the resolved path must stay inside STAGING_ROOT.
+ */
+function stageRepo(stageId) {
+  if (typeof stageId !== 'string' || !STAGE_ID_PATTERN.test(stageId)) return null;
+  const repo = path.join(STAGING_ROOT, stageId, 'repo');
   try {
-    parsed = new URL(url);
+    const real = fs.realpathSync(repo);
+    const base = fs.realpathSync(STAGING_ROOT);
+    if (!real.startsWith(`${base}${path.sep}`) || !fs.statSync(real).isDirectory()) return null;
+    return real;
+  } catch {
+    return null;
+  }
+}
+
+/** True when the URL or body carries a credential (refused, see above). */
+function carriesCredentials(rawUrl, body) {
+  if (body?.auth !== undefined && body?.auth !== null) return true;
+  try {
+    const u = new URL(rawUrl);
+    return Boolean(u.username || u.password);
   } catch {
     return false;
   }
-  const protocolOk = parsed.protocol === 'https:' || (GIT_ALLOW_HTTP && parsed.protocol === 'http:');
-  return protocolOk && parsed.host === host && !parsed.username && !parsed.password;
 }
 
 /**
@@ -481,18 +479,6 @@ function splitUrlCredentials(rawUrl) {
   parsed.username = '';
   parsed.password = '';
   return { url: parsed.toString(), credentials };
-}
-
-/** Validates `{ username, password }` (+ `host` when `withHost`) from a body. */
-function parseAuth(auth, { withHost }) {
-  if (auth === undefined || auth === null) return { auth: null };
-  if (typeof auth !== 'object'
-    || !isCredentialValue(auth.username, 256)
-    || !isCredentialValue(auth.password, GIT_CREDENTIAL_MAX_LEN)
-    || (withHost && !isCredentialValue(auth.host, 256))) {
-    return { error: `auth must be { username, password${withHost ? ', host' : ''} } as non-empty single-line strings` };
-  }
-  return { auth: { username: auth.username, password: auth.password, ...(withHost ? { host: auth.host } : {}) } };
 }
 
 /**
@@ -527,8 +513,8 @@ function joinResults(first, second) {
 /**
  * Rewrites every remote URL/pushurl of the repo at `root` that embeds
  * credentials to its credential-free form (legacy workspaces cloned before
- * T-541). Returns the removed credentials keyed by config key so a caller
- * can still use them for the current operation.
+ * T-541). Returns the removed credentials keyed by config key, so their
+ * values can be masked in output; they are never used again.
  */
 async function scrubRemoteCredentials(root) {
   // -z: entries end in NUL, key and value are split by the first newline —
@@ -570,65 +556,27 @@ async function gitValue(root, args) {
 }
 
 /**
- * Authenticated pull without exposing the token to the workspace's git
- * config. Step 1 fetches the upstream branch through a fresh git dir in
- * /tmp — clean config, no hooks, no attributes — whose object directory is
- * the workspace's, so the objects land where they belong and the workspace's
- * shallow boundary is honoured. Step 2 fast-forwards the workspace in a plain
- * process without any credential. Returns a runProcess-like result or
- * `{ error, status }` for a precondition failure.
+ * What the git service needs for a staged pull: the upstream branch to fetch
+ * and the commit the workspace has. `{ error }` when the workspace cannot be
+ * fast-forwarded from a branch at all.
  */
-async function authenticatedPull(root, url, credentials) {
+async function pullTarget(root) {
   const gitDir = path.join(root, '.git');
-  const objectsDir = path.join(gitDir, 'objects');
-  if (!fs.statSync(gitDir).isDirectory() || !fs.existsSync(objectsDir)) {
-    return { status: 409, error: 'workspace .git must be a plain git directory' };
+  let st;
+  try {
+    st = fs.lstatSync(gitDir);
+  } catch {
+    return { error: 'workspace contains no git repository' };
+  }
+  if (!st.isDirectory() || !fs.existsSync(path.join(gitDir, 'objects'))) {
+    return { error: 'workspace .git must be a plain git directory' };
   }
   const branch = await gitValue(root, ['symbolic-ref', '-q', '--short', 'HEAD']);
-  if (!branch) return { status: 409, error: 'workspace is not on a branch' };
+  if (!branch) return { error: 'workspace is not on a branch' };
   const mergeRef = (await gitValue(root, ['config', '--get', `branch.${branch}.merge`])) || `refs/heads/${branch}`;
-  if (!GIT_REF_PATTERN.test(mergeRef)) return { status: 409, error: 'upstream branch has an unsupported name' };
+  if (!GIT_REF_PATTERN.test(mergeRef)) return { error: 'upstream branch has an unsupported name' };
   const head = await gitValue(root, ['rev-parse', '-q', '--verify', 'HEAD^{commit}']);
-
-  const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'dg-fetch-'));
-  try {
-    const plainTmpEnv = { ...gitCredentialEnv(null), GIT_DIR: tmp, GIT_OBJECT_DIRECTORY: objectsDir };
-    const init = await runProcess('git', ['init', '-q', '--bare', '--template=', tmp], { env: gitCredentialEnv(null), timeoutMs: 30_000 });
-    if (init.exitCode !== 0) return init;
-    const shallowFile = path.join(gitDir, 'shallow');
-    const hadShallow = fs.existsSync(shallowFile);
-    if (hadShallow) await fsp.copyFile(shallowFile, path.join(tmp, 'shallow'));
-    // Tell the server what we already have, so only new objects travel.
-    if (head) {
-      const have = await runProcess('git', ['update-ref', 'refs/dg/have', head], { cwd: tmp, env: plainTmpEnv, timeoutMs: 30_000 });
-      if (have.exitCode !== 0) return have;
-    }
-    const fetch = await runProcess('git', [
-      ...gitCredentialArgs({ allowHttp: GIT_ALLOW_HTTP }),
-      'fetch', '--no-tags', '--no-auto-gc', '--', url, `+${mergeRef}:refs/dg/fetched`,
-    ], {
-      cwd: tmp,
-      env: { ...plainTmpEnv, ...gitCredentialEnv(credentials) },
-      timeoutMs: GIT_TIMEOUT_MS,
-    });
-    if (fetch.exitCode !== 0) return fetch;
-    const fetched = await runProcess('git', ['rev-parse', '--verify', 'refs/dg/fetched^{commit}'], { cwd: tmp, env: plainTmpEnv, timeoutMs: 30_000 });
-    const sha = fetched.stdout.trim();
-    if (fetched.exitCode !== 0 || !/^[0-9a-f]{40,64}$/.test(sha)) return joinResults(fetch, fetched);
-    // The fetch may have moved the shallow boundary; carry that back.
-    const tmpShallow = path.join(tmp, 'shallow');
-    if (fs.existsSync(tmpShallow)) await fsp.copyFile(tmpShallow, shallowFile);
-    else if (hadShallow) await fsp.rm(shallowFile, { force: true });
-
-    // Step 2: everything that touches the worktree (and so may run filters
-    // or hooks from the workspace's config) runs without any credential.
-    const tracking = `refs/remotes/origin/${mergeRef.slice('refs/heads/'.length)}`;
-    await runProcess('git', ['update-ref', tracking, sha], { cwd: root, timeoutMs: 30_000 });
-    const merge = await runProcess('git', ['merge', '--ff-only', sha], { cwd: root, timeoutMs: GIT_TIMEOUT_MS });
-    return joinResults(fetch, merge);
-  } finally {
-    await fsp.rm(tmp, { recursive: true, force: true });
-  }
+  return { mergeRef, head };
 }
 
 app.post('/clone', async (req, res) => {
@@ -641,45 +589,46 @@ app.post('/clone', async (req, res) => {
   if (branch !== undefined && (typeof branch !== 'string' || !/^[A-Za-z0-9._/-]{1,128}$/.test(branch))) {
     return res.status(400).json({ error: 'branch must match [A-Za-z0-9._/-]{1,128}' });
   }
-  const parsedAuth = parseAuth(req.body?.auth, { withHost: false });
-  if (parsedAuth.error) return res.status(400).json({ error: parsedAuth.error });
-  let cloneHost;
-  try {
-    cloneHost = new URL(repoUrl).host;
-  } catch {
-    return res.status(400).json({ error: 'repoUrl is not a valid URL' });
+  if (carriesCredentials(repoUrl, req.body)) {
+    return res.status(400).json({ error: 'credentials are handled by the git service, not the sidecar' });
   }
-  // Credentials in the URL itself (typed by a user) win over the backend's
-  // `auth`, as before; either way the URL git stores is the plain one.
-  const split = splitUrlCredentials(repoUrl);
-  let credentials = split.credentials;
-  if (!credentials && parsedAuth.auth) credentials = { host: cloneHost, ...parsedAuth.auth };
-  if (credentials && !credentialTransportOk(split.url, credentials.host)) {
-    return res.status(400).json({ error: 'credentials are only sent over https' });
-  }
-  const secrets = [credentials?.password];
+  const hasStage = req.body?.stageId !== undefined;
+  const stage = hasStage ? stageRepo(req.body.stageId) : null;
+  if (hasStage && !stage) return res.status(400).json({ error: 'stageId does not name a finished stage' });
 
   const root = await ensureWorkspaceDir(id);
   const dotGit = path.join(root, '.git');
   if (fs.existsSync(dotGit)) {
     return res.status(409).json({ error: 'workspace already contains a git repository — use /pull' });
   }
-  // Step 1 (with credential): objects and refs only, no checkout, no
-  // global/system config.
-  const args = [...gitCredentialArgs({ allowHttp: !credentials || GIT_ALLOW_HTTP }), 'clone', '--no-checkout', '--depth', '1'];
-  if (branch) args.push('--branch', branch);
-  args.push('--', split.url, root);
-  const clone = await runProcess('git', args, { timeoutMs: GIT_TIMEOUT_MS, env: gitCredentialEnv(credentials) });
-  if (clone.exitCode !== 0) {
-    return res.status(500).json({ error: 'git clone failed', ...redactResult(clone, secrets) });
+  // Step 1: objects and refs only, no checkout, no global/system config.
+  // From a stage: the bare clone the git service made (`--no-local` copies
+  // the objects instead of hard-linking files of another owner).
+  let clone;
+  if (stage) {
+    clone = await runProcess('git', [...gitStageArgs(), 'clone', '--no-checkout', '--no-local', stageUploadPack(stage), '--', stage, root], {
+      timeoutMs: GIT_TIMEOUT_MS, env: gitIsolatedEnv(),
+    });
+    if (clone.exitCode === 0) {
+      const setUrl = await runProcess('git', ['remote', 'set-url', 'origin', repoUrl], { cwd: root, timeoutMs: 30_000 });
+      clone = joinResults(clone, setUrl);
+    }
+  } else {
+    const args = [...gitRemoteArgs(), 'clone', '--no-checkout', '--depth', '1'];
+    if (branch) args.push('--branch', branch);
+    args.push('--', repoUrl, root);
+    clone = await runProcess('git', args, { timeoutMs: GIT_TIMEOUT_MS, env: gitIsolatedEnv() });
   }
-  // Step 2 (no credential): populate the worktree. An empty repository has
-  // no HEAD commit and nothing to check out.
+  if (clone.exitCode !== 0) {
+    return res.status(500).json({ error: 'git clone failed', ...redactResult(clone, []) });
+  }
+  // Step 2: populate the worktree. An empty repository has no HEAD commit
+  // and nothing to check out.
   let result = clone;
   if (await gitValue(root, ['rev-parse', '-q', '--verify', 'HEAD^{commit}'])) {
     result = joinResults(clone, await runProcess('git', ['checkout', '-f', '-q'], { cwd: root, timeoutMs: GIT_TIMEOUT_MS }));
   }
-  result = redactResult(result, secrets);
+  result = redactResult(result, []);
   if (result.exitCode !== 0) {
     return res.status(500).json({ error: 'git checkout failed', ...result });
   }
@@ -688,8 +637,9 @@ app.post('/clone', async (req, res) => {
 
 /**
  * Credential-free `origin` URL of a workspace (legacy token URLs are scrubbed
- * first). The backend resolves the matching token against it and passes the
- * result back to /pull bound to that host.
+ * first) plus what a staged pull needs: `pull: { mergeRef, head }` or
+ * `pull: { error }`. The backend resolves the matching token against the URL
+ * and hands both to the git service.
  */
 app.post('/origin', async (req, res) => {
   const id = requireWorkspaceId(req, res); if (!id) return;
@@ -698,13 +648,21 @@ app.post('/origin', async (req, res) => {
     return res.status(409).json({ error: 'workspace contains no git repository' });
   }
   await scrubRemoteCredentials(root);
-  res.json({ url: await originUrl(root) });
+  res.json({ url: await originUrl(root), pull: await pullTarget(root) });
 });
 
 app.post('/pull', async (req, res) => {
   const id = requireWorkspaceId(req, res); if (!id) return;
-  const parsedAuth = parseAuth(req.body?.auth, { withHost: true });
-  if (parsedAuth.error) return res.status(400).json({ error: parsedAuth.error });
+  if (carriesCredentials('', req.body)) {
+    return res.status(400).json({ error: 'credentials are handled by the git service, not the sidecar' });
+  }
+  const hasStage = req.body?.stageId !== undefined;
+  const stage = hasStage ? stageRepo(req.body.stageId) : null;
+  if (hasStage && !stage) return res.status(400).json({ error: 'stageId does not name a finished stage' });
+  const sha = req.body?.sha;
+  if (hasStage && (typeof sha !== 'string' || !SHA_PATTERN.test(sha))) {
+    return res.status(400).json({ error: 'sha must be the fetched commit id' });
+  }
   if (!await workspaceExists(id)) {
     return res.status(404).json({ error: 'workspace directory does not exist' });
   }
@@ -712,20 +670,31 @@ app.post('/pull', async (req, res) => {
   if (!fs.existsSync(path.join(root, '.git'))) {
     return res.status(409).json({ error: 'workspace contains no git repository' });
   }
-  // Legacy clone with the token in `origin`: clean the config first, but keep
-  // using that token for this pull so the workspace does not break.
+  // A legacy token in `origin` is removed and never used again; its value is
+  // still masked in the output.
   const removed = await scrubRemoteCredentials(root);
-  const legacy = removed.find((r) => r.key === 'remote.origin.url');
-  const url = await originUrl(root);
-  const secrets = [...removed.map((r) => r.credentials.password), parsedAuth.auth?.password];
-  // A credential only goes to the host it was resolved for, over https.
-  const candidates = [legacy?.credentials, parsedAuth.auth].filter(Boolean);
-  const credentials = url ? candidates.find((c) => credentialTransportOk(url, c.host)) : undefined;
+  const secrets = removed.map((r) => r.credentials.password);
 
   let result;
-  if (credentials) {
-    result = await authenticatedPull(root, url, credentials);
-    if (result.error) return res.status(result.status).json({ error: result.error });
+  if (stage) {
+    const target = await pullTarget(root);
+    if (target.error) return res.status(409).json({ error: target.error });
+    // Take the fetched objects over from the stage. `--update-shallow`
+    // accepts the stage's shallow boundary (the workspace's own, carried over
+    // by the git service).
+    const fetch = await runProcess('git', [
+      ...gitStageArgs(), 'fetch', '--no-tags', '--no-auto-gc', '--update-shallow', stageUploadPack(stage), '--', stage, 'refs/dg/fetched',
+    ], { cwd: root, timeoutMs: GIT_TIMEOUT_MS });
+    if (fetch.exitCode !== 0) {
+      return res.status(500).json({ error: 'git pull failed', ...redactResult(fetch, secrets) });
+    }
+    if (!await gitValue(root, ['rev-parse', '-q', '--verify', `${sha}^{commit}`])) {
+      return res.status(500).json({ error: 'git pull failed', ...redactResult(fetch, secrets), stderr: 'fetched commit missing after transfer' });
+    }
+    const tracking = `refs/remotes/origin/${target.mergeRef.slice('refs/heads/'.length)}`;
+    await runProcess('git', ['update-ref', tracking, sha], { cwd: root, timeoutMs: 30_000 });
+    const merge = await runProcess('git', ['merge', '--ff-only', sha], { cwd: root, timeoutMs: GIT_TIMEOUT_MS });
+    result = joinResults(fetch, merge);
   } else {
     // No credential involved: nothing to steal, plain pull as always.
     result = await runProcess('git', ['pull', '--ff-only'], { cwd: root, timeoutMs: GIT_TIMEOUT_MS });

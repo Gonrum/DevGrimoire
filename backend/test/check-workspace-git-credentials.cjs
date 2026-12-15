@@ -2,8 +2,8 @@
 /*
  * T-541: the Git token must not travel inside the clone URL (git stored it as
  * the `origin` URL in the workspace's `.git/config`). The backend resolves
- * credentials separately and sends them to the sidecar as `auth` (clone) or
- * token env (pull); the URL it sends is always the plain one.
+ * credentials separately; since T-545 they go only to the git service, never
+ * to the sidecar, and the URL the sidecar sees is always the plain one.
  *
  * Runs against dist/ — `npm run build` first.
  */
@@ -81,17 +81,83 @@ async function main() {
     await assert.rejects(svc.resolvePullAuth({ ...ws, location: 'ssh' }, 'https://github.com/o/r.git'), (e) => e.getStatus() === 409);
   });
 
-  await t('client: clone sends auth beside the plain URL, pull sends host-bound auth', async () => {
+  // A client whose two HTTP legs are recorded: `post` = sidecar, `postGit` = git service.
+  const recordingClient = (gitReplies = {}, sidecarReplies = {}) => {
     const calls = [];
     const client = Object.create(WorkspaceClient.prototype);
     client.cloneTimeoutMs = 1;
-    client.post = (endpoint, body) => { calls.push({ endpoint, body }); return Promise.resolve({ ok: true }); };
-    await client.clone('w1', 'https://github.com/o/r.git', 'main', { username: 'x-access-token', password: 'tok' });
-    await client.pull('w1', { username: 'x-access-token', password: 'tok', host: 'github.com' });
+    client.logger = { warn: () => {} };
+    client.post = (endpoint, body) => {
+      calls.push({ to: 'sidecar', endpoint, body });
+      const reply = sidecarReplies[endpoint];
+      return reply instanceof Error ? Promise.reject(reply) : Promise.resolve(reply ?? { ok: true, stdout: 'S', stderr: '' });
+    };
+    client.postGit = (endpoint, body) => {
+      calls.push({ to: 'git', endpoint, body });
+      return Promise.resolve(gitReplies[endpoint] ?? { ok: true, stageId: 'dg-stage-' + 'a'.repeat(24), sha: 'b'.repeat(40), stdout: 'G', stderr: '' });
+    };
+    return { client, calls };
+  };
+  const sidecarCalls = (calls) => calls.filter((c) => c.to === 'sidecar');
+  const STAGE = 'dg-stage-' + 'a'.repeat(24);
+
+  await t('T-545 clone with auth: token only to the git service, sidecar gets the stage, stage deleted', async () => {
+    const { client, calls } = recordingClient();
+    const r = await client.clone('w1', 'https://github.com/o/r.git', 'main', { username: 'x-access-token', password: 'tok' });
+    assert.deepEqual(calls, [
+      { to: 'git', endpoint: '/stage/clone', body: { url: 'https://github.com/o/r.git', branch: 'main', auth: { username: 'x-access-token', password: 'tok' } } },
+      { to: 'sidecar', endpoint: '/clone', body: { workspaceId: 'w1', repoUrl: 'https://github.com/o/r.git', branch: 'main', stageId: STAGE } },
+      { to: 'git', endpoint: '/stage/delete', body: { stageId: STAGE } },
+    ]);
+    assert.equal(r.stdout, 'GS');
+  });
+
+  await t('T-545 clone: userinfo in the URL is split off and wins; the sidecar never sees it', async () => {
+    const { client, calls } = recordingClient();
+    await client.clone('w1', 'https://oauth2:p%40ss@git.corp.example/g/r.git', undefined, { username: 'x', password: 'other' });
+    assert.deepEqual(calls[0].body.auth, { username: 'oauth2', password: 'p@ss' });
+    assert.equal(calls[0].body.url, 'https://git.corp.example/g/r.git');
+    assert.ok(!JSON.stringify(sidecarCalls(calls)).includes('p@ss') && !JSON.stringify(sidecarCalls(calls)).includes('p%40ss'));
+  });
+
+  await t('T-545 clone without credential: sidecar only, no git service', async () => {
+    const { client, calls } = recordingClient();
+    await client.clone('w1', 'https://github.com/o/public.git');
+    assert.deepEqual(calls, [{ to: 'sidecar', endpoint: '/clone', body: { workspaceId: 'w1', repoUrl: 'https://github.com/o/public.git', branch: undefined } }]);
+  });
+
+  await t('T-545 clone: a failing take-over still deletes the stage', async () => {
+    const { client, calls } = recordingClient({}, { '/clone': new Error('sidecar 409') });
+    await assert.rejects(client.clone('w1', 'https://github.com/o/r.git', undefined, { username: 'u', password: 'tok' }), /sidecar 409/);
+    assert.deepEqual(calls.at(-1), { to: 'git', endpoint: '/stage/delete', body: { stageId: STAGE } });
+  });
+
+  await t('T-545 pull with auth: origin target -> git service fetch -> sidecar takes over -> delete', async () => {
+    const head = 'c'.repeat(40);
+    const { client, calls } = recordingClient({}, {
+      '/origin': { url: 'https://github.com/o/r.git', pull: { mergeRef: 'refs/heads/main', head } },
+    });
+    const auth = { username: 'x-access-token', password: 'tok', host: 'github.com' };
+    await client.pull('w1', auth);
+    assert.deepEqual(calls, [
+      { to: 'sidecar', endpoint: '/origin', body: { workspaceId: 'w1' } },
+      { to: 'git', endpoint: '/stage/fetch', body: { workspaceId: 'w1', url: 'https://github.com/o/r.git', mergeRef: 'refs/heads/main', head, auth } },
+      { to: 'sidecar', endpoint: '/pull', body: { workspaceId: 'w1', stageId: STAGE, sha: 'b'.repeat(40) } },
+      { to: 'git', endpoint: '/stage/delete', body: { stageId: STAGE } },
+    ]);
+    assert.ok(!JSON.stringify(sidecarCalls(calls)).includes('tok'), 'token reached the sidecar');
+  });
+
+  await t('T-545 pull: a workspace that cannot be fast-forwarded -> 409, git service not called', async () => {
+    const { client, calls } = recordingClient({}, { '/origin': { url: 'https://github.com/o/r.git', pull: { error: 'workspace is not on a branch' } } });
+    await assert.rejects(client.pull('w1', { username: 'u', password: 'tok', host: 'github.com' }), (e) => e.getStatus() === 409);
+    assert.ok(!calls.some((c) => c.to === 'git'));
+  });
+
+  await t('T-545 pull without auth: sidecar only', async () => {
+    const { client, calls } = recordingClient();
     await client.pull('w1', null);
-    assert.deepEqual(calls[0], { endpoint: '/clone', body: { workspaceId: 'w1', repoUrl: 'https://github.com/o/r.git', branch: 'main', auth: { username: 'x-access-token', password: 'tok' } } });
-    assert.deepEqual(calls[1], { endpoint: '/pull', body: { workspaceId: 'w1', auth: { username: 'x-access-token', password: 'tok', host: 'github.com' } } });
-    assert.deepEqual(calls[2], { endpoint: '/pull', body: { workspaceId: 'w1' } });
+    assert.deepEqual(calls, [{ to: 'sidecar', endpoint: '/pull', body: { workspaceId: 'w1' } }]);
   });
 
   await t('MCP and chat clone/pull pass credentials, never a token URL', () => {

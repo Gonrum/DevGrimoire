@@ -50,7 +50,11 @@ RUN ARCH=$(dpkg --print-architecture) \
 # files clearly outside common host UIDs.
 RUN useradd --create-home --uid 10001 --shell /bin/bash workspace \
     && mkdir -p /workspaces \
-    && chown workspace:workspace /workspaces
+    && chown workspace:workspace /workspaces \
+    && install -d -o 10002 -g 10002 -m 0755 /staging
+# /staging: stages of the git service (T-545), mounted read-only here. Owned
+# by the git service's UID 10002 so a fresh named volume is writable for it,
+# whichever of the two containers mounts it first.
 
 WORKDIR /app
 COPY --chown=workspace:workspace server/package.json server/package-lock.json ./
@@ -63,7 +67,8 @@ COPY --chown=workspace:workspace server/ ./
 
 # Git credentials come only from the environment of the calling git process
 # (T-541): GH_TOKEN / GITLAB_TOKEN(+GITLAB_HOST) / GITEA_TOKEN+GITEA_HOST, as
-# workspace_exec injects them. No token in .git/config, nothing on disk; a
+# workspace_exec injects them (agentCredentials). The sidecar's own
+# clone/pull never use a token: that is the git service's job (T-545). No token in .git/config, nothing on disk; a
 # command without injected credentials gets none. Root-owned so the
 # workspace user cannot swap the helper.
 RUN chown root:root /app/git-credential-dg.sh && chmod 0755 /app/git-credential-dg.sh \

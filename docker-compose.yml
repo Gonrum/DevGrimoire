@@ -112,6 +112,8 @@ services:
       READ_MAX_BYTES: ${WORKSPACE_READ_MAX_BYTES:-52428800}
     volumes:
       - workspace_data:/workspaces
+      # Stages of the git service (T-545): read-only here.
+      - workspace_git_staging:/staging:ro
     networks:
       - workspace-net      # outbound: git/npm/etc.
       - workspace-api-net  # inbound: only the API backend
@@ -134,6 +136,46 @@ services:
       - FOWNER         # git index ownership checks
       - SETUID         # node runtime
       - SETGID
+
+  # Git service (T-545) — the only process that ever holds a Git token for
+  # workspace clone/pull. Own container and UID (10002): nothing a workspace
+  # runs in the sidecar (terminal, workspace_exec, IDE agent, all UID 10001)
+  # can see its processes, their environment or its stages while it works.
+  # Reachable only from the backend (workspace-git-api-net); its egress runs
+  # over its own network, so the sidecar cannot reach it either. It reads the
+  # workspaces read-only (object store of the workspace for incremental
+  # fetches) and writes stages the sidecar takes over read-only.
+  workspace-git:
+    build:
+      context: ./workspace
+      dockerfile: git.Dockerfile
+    container_name: devgrimoire-workspace-git
+    restart: unless-stopped
+    init: true
+    environment:
+      GIT_SERVICE_TOKEN: ${WORKSPACE_GIT_API_TOKEN:-${WORKSPACE_API_TOKEN:?WORKSPACE_API_TOKEN must be set}}
+      PORT: 9100
+      STAGING_ROOT: /staging
+      WORKSPACE_ROOT: /workspaces
+    volumes:
+      - workspace_data:/workspaces:ro
+      - workspace_git_staging:/staging
+    networks:
+      - workspace-git-net      # outbound: git remotes only
+      - workspace-git-api-net  # inbound: only the API backend
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 512M
+          pids: 128
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
 
   redis:
     image: redis:7-alpine
@@ -177,12 +219,17 @@ services:
       - "host.docker.internal:host-gateway"
     networks:
       - default
-      - workspace-api-net  # only the API may talk to the sidecar
+      - workspace-api-net      # only the API may talk to the sidecar
+      - workspace-git-api-net  # ... and to the git service (T-545)
     environment:
       # Sidecar wiring — backend resolves the sidecar via service DNS on
       # the internal workspace-api-net. Token is the shared secret.
       WORKSPACE_API_URL: ${WORKSPACE_API_URL:-http://workspace:9000}
       WORKSPACE_API_TOKEN: ${WORKSPACE_API_TOKEN:-}
+      # Git service (T-545): clone/pull with a token go there, never to the
+      # sidecar. Own token if set, else the sidecar's.
+      WORKSPACE_GIT_API_URL: ${WORKSPACE_GIT_API_URL:-http://workspace-git:9100}
+      WORKSPACE_GIT_API_TOKEN: ${WORKSPACE_GIT_API_TOKEN:-${WORKSPACE_API_TOKEN:-}}
       MONGODB_URI: ${MONGODB_URI}
       PORT: 3000
       # M-38: vorher ein Literal, per .env nicht änderbar.
@@ -294,6 +341,7 @@ volumes:
   mongodb_keyfile:
   lancedb_data:
   workspace_data:
+  workspace_git_staging:
   redis_data:
   # minio_data:
 
@@ -304,4 +352,9 @@ networks:
   # Internal-only bridge between API backend and workspace sidecar. The
   # sidecar can therefore not reach MongoDB nor the wider docker network.
   workspace-api-net:
+    internal: true
+  # Git service (T-545): own egress, and an internal bridge to the backend
+  # only — the sidecar is on neither, so workspace code cannot reach it.
+  workspace-git-net:
+  workspace-git-api-net:
     internal: true

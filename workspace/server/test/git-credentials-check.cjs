@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 /*
- * Sidecar git-credentials check (T-541): the Git token must never end up in
- * a workspace's `.git/config`, and must never be echoed in a response.
+ * Git credentials check (T-541, T-545): the Git token reaches only the git
+ * service (git-service.js), never the sidecar; it never ends up in a
+ * workspace's `.git/config` and is never echoed in a response.
  *
  * Runs a real smart-HTTP git server (`git http-backend` behind a tiny Node
  * CGI bridge with Basic auth) so clone/pull really authenticate — no stubbed
- * git. Spawns `node index.js` against a temporary workspace root.
+ * git. Spawns the sidecar (`index.js`) and the git service against temporary
+ * roots and drives them the way the backend does: stage, take over, delete.
+ * The UID separation itself is a property of the containers, not checked here.
  */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -16,6 +19,7 @@ const path = require('node:path');
 const { spawn, spawnSync, execFileSync } = require('node:child_process');
 
 const TOKEN = 'test-token-0123456789';
+const GIT_SERVICE_TOKEN = 'git-service-token-0123456789';
 const GIT_USER = 'x-access-token';
 const GIT_TOKEN = 'ghp_SECRETtoken42';
 const HELPER = path.join(__dirname, '..', 'git-credential-dg.sh');
@@ -127,11 +131,11 @@ async function main() {
   git(seed, 'commit', '-m', 'one');
   git(seed, 'push', path.join(repos, 'repo.git'), 'main');
 
-  const gitPort = await freePort();
-  const gitHost = `127.0.0.1:${gitPort}`;
+  const upstreamPort = await freePort();
+  const gitHost = `127.0.0.1:${upstreamPort}`;
   const cleanUrl = `http://${gitHost}/repo.git`;
   const tokenUrl = `http://${GIT_USER}:${GIT_TOKEN}@${gitHost}/repo.git`;
-  const { server: gitServer, seen } = await startGitServer(repos, gitPort);
+  const { server: gitServer, seen } = await startGitServer(repos, upstreamPort);
 
   // Recorder for the review's PoC vectors: whatever git runs through it
   // appends its environment to leaks/<name> and then does its real job.
@@ -154,17 +158,30 @@ async function main() {
   const proxyPort = await freePort();
   await new Promise((r) => proxy.listen(proxyPort, '127.0.0.1', r));
 
+  const staging = path.join(tmp, 'staging');
+  fs.mkdirSync(staging);
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   const child = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], {
     env: {
       ...process.env, WORKSPACE_ROOT: root, WORKSPACE_API_TOKEN: TOKEN, PORT: String(port),
-      HOME: home, DG_GIT_ALLOW_HTTP: '1',
+      HOME: home, STAGING_ROOT: staging,
+    },
+    stdio: ['ignore', 'ignore', 'inherit'],
+  });
+  const gitPort = await freePort();
+  const gitBase = `http://127.0.0.1:${gitPort}`;
+  const gitService = spawn(process.execPath, [path.join(__dirname, '..', 'git-service.js')], {
+    env: {
+      PATH: process.env.PATH, GIT_SERVICE_TOKEN: GIT_SERVICE_TOKEN, PORT: String(gitPort),
+      STAGING_ROOT: staging, WORKSPACE_ROOT: root, DG_GIT_ALLOW_HTTP: '1',
+      SWEEP_INTERVAL_MS: '200', STAGE_MAX_AGE_MS: '600000',
     },
     stdio: ['ignore', 'ignore', 'inherit'],
   });
   const cleanup = () => {
     child.kill('SIGKILL');
+    gitService.kill('SIGKILL');
     gitServer.close();
     proxy.close();
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -195,6 +212,11 @@ async function main() {
       try { up = (await fetch(`${base}/health`)).ok; } catch { await new Promise((r) => setTimeout(r, 100)); }
     }
     if (!up) throw new Error('sidecar did not come up');
+    up = false;
+    for (let i = 0; i < 100 && !up; i += 1) {
+      try { up = (await fetch(`${gitBase}/health`)).ok; } catch { await new Promise((r) => setTimeout(r, 100)); }
+    }
+    if (!up) throw new Error('git service did not come up');
 
     const post = async (route, body) => {
       const res = await fetch(`${base}${route}`, {
@@ -205,92 +227,205 @@ async function main() {
       const text = await res.text();
       return { status: res.status, text, body: JSON.parse(text) };
     };
+    const gitPost = async (route, body, token = GIT_SERVICE_TOKEN) => {
+      const res = await fetch(`${gitBase}${route}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const text = await res.text();
+      return { status: res.status, text, body: JSON.parse(text) };
+    };
+    const stages = () => fs.readdirSync(staging).filter((n) => n.startsWith('dg-stage-'));
+    // The backend's orchestration (WorkspaceClient.clone/pull with auth).
+    const stagedClone = async (workspaceId, url, cloneAuth, branch) => {
+      const s = await gitPost('/stage/clone', { url, auth: cloneAuth, ...(branch ? { branch } : {}) });
+      if (s.status !== 200) return { stage: s };
+      try {
+        const r = await post('/clone', { workspaceId, repoUrl: url, stageId: s.body.stageId, ...(branch ? { branch } : {}) });
+        return { stage: s, apply: r };
+      } finally {
+        await gitPost('/stage/delete', { stageId: s.body.stageId });
+      }
+    };
+    const stagedPull = async (workspaceId, hostAuth) => {
+      const o = await post('/origin', { workspaceId });
+      if (o.status !== 200 || o.body.pull.error) return { origin: o };
+      const s = await gitPost('/stage/fetch', {
+        workspaceId, url: o.body.url, mergeRef: o.body.pull.mergeRef, head: o.body.pull.head, auth: hostAuth,
+      });
+      if (s.status !== 200) return { origin: o, stage: s };
+      try {
+        const r = await post('/pull', { workspaceId, stageId: s.body.stageId, sha: s.body.sha });
+        return { origin: o, stage: s, apply: r };
+      } finally {
+        await gitPost('/stage/delete', { stageId: s.body.stageId });
+      }
+    };
+    const noToken = (...rs) => rs.filter(Boolean).forEach((r) => assert.ok(!r.text.includes(GIT_TOKEN), `token in response: ${r.text.slice(0, 200)}`));
 
     await check('server sanity: anonymous clone is rejected', async () => {
       const r = await run('git', ['clone', cleanUrl, path.join(tmp, 'anon')], { ...gitEnv, GIT_TERMINAL_PROMPT: '0' });
       assert.notEqual(r.status, 0);
     });
 
-    await check('clone with auth: works, .git/config holds no token and no userinfo', async () => {
-      const r = await post('/clone', { workspaceId: 'ws1', repoUrl: cleanUrl, auth });
-      assert.equal(r.status, 200, r.text);
+    await check('staged clone: works, .git/config holds no token, stage is gone afterwards', async () => {
+      const { stage, apply } = await stagedClone('ws1', cleanUrl, auth);
+      assert.equal(stage.status, 200, stage.text);
+      assert.match(stage.body.stageId, /^dg-stage-[a-f0-9]{24}$/);
+      assert.equal(apply.status, 200, apply.text);
       assert.ok(fs.existsSync(path.join(root, 'ws1', 'a.txt')), 'worktree not checked out');
       assert.ok(!configOf('ws1').includes(GIT_TOKEN), 'token in .git/config');
       assert.ok(!configOf('ws1').includes('@'), 'userinfo in .git/config');
       assert.equal(originOf('ws1'), cleanUrl);
-      assert.ok(!r.text.includes(GIT_TOKEN), 'token in response');
+      assert.equal(git(path.join(root, 'ws1'), 'config', '--get', 'branch.main.merge').trim(), 'refs/heads/main');
+      assert.ok(fs.existsSync(path.join(root, 'ws1', '.git', 'shallow')), 'clone is not shallow');
+      assert.equal(fs.existsSync(path.join(root, 'ws1', '.git', 'objects', 'info', 'alternates')), false, 'workspace depends on the stage');
+      assert.deepEqual(stages(), []);
+      noToken(stage, apply);
     });
 
-    await check('clone with userinfo in repoUrl: credentials used, then stripped from the remote', async () => {
-      const r = await post('/clone', { workspaceId: 'ws2', repoUrl: tokenUrl });
-      assert.equal(r.status, 200, r.text);
-      assert.ok(!configOf('ws2').includes(GIT_TOKEN), 'token in .git/config');
-      assert.equal(originOf('ws2'), cleanUrl);
-      assert.ok(!r.text.includes(GIT_TOKEN), 'token in response');
+    await check('sidecar refuses credentials: auth in body or userinfo in the URL (clone and pull)', async () => {
+      const before = seen.authorized + seen.rejected;
+      const r1 = await post('/clone', { workspaceId: 'wsx', repoUrl: cleanUrl, auth });
+      const r2 = await post('/clone', { workspaceId: 'wsx', repoUrl: tokenUrl });
+      const r3 = await post('/pull', { workspaceId: 'ws1', auth: pullAuth });
+      assert.deepEqual([r1.status, r2.status, r3.status], [400, 400, 400]);
+      assert.equal(fs.existsSync(path.join(root, 'wsx', '.git')), false);
+      assert.equal(seen.authorized + seen.rejected, before, 'sidecar reached the git server');
+      noToken(r1, r2, r3);
     });
 
-    await check('/origin returns the credential-free origin URL', async () => {
+    await check('sidecar refuses unknown or malformed stage ids', async () => {
+      for (const stageId of ['../root', 'dg-stage-0000', 'dg-stage-aaaaaaaaaaaaaaaaaaaaaaaa']) {
+        const r = await post('/clone', { workspaceId: 'wsy', repoUrl: cleanUrl, stageId });
+        assert.equal(r.status, 400, `${stageId}: ${r.text}`);
+      }
+      const p = await post('/pull', { workspaceId: 'ws1', stageId: 'dg-stage-aaaaaaaaaaaaaaaaaaaaaaaa', sha: 'a'.repeat(40) });
+      assert.equal(p.status, 400, p.text);
+    });
+
+    await check('/origin returns the credential-free URL and the pull target', async () => {
       const r = await post('/origin', { workspaceId: 'ws1' });
       assert.equal(r.status, 200, r.text);
       assert.equal(r.body.url, cleanUrl);
+      assert.equal(r.body.pull.mergeRef, 'refs/heads/main');
+      assert.equal(r.body.pull.head, git(path.join(root, 'ws1'), 'rev-parse', 'HEAD').trim());
     });
 
-    await check('pull with host-bound auth: authenticates (shallow clone), config stays clean', async () => {
+    await check('staged pull (shallow workspace): new commit arrives, config stays clean, stage is gone', async () => {
       addUpstreamCommit('b.txt', 'two\n');
-      const r = await post('/pull', { workspaceId: 'ws1', auth: pullAuth });
-      assert.equal(r.status, 200, r.text);
+      const { stage, apply } = await stagedPull('ws1', pullAuth);
+      assert.equal(stage.status, 200, stage.text);
+      assert.equal(apply.status, 200, apply.text);
       assert.equal(fs.readFileSync(path.join(root, 'ws1', 'b.txt'), 'utf8'), 'two\n');
       assert.ok(!configOf('ws1').includes(GIT_TOKEN));
-      assert.ok(!r.text.includes(GIT_TOKEN), 'token in response');
-      assert.equal(git(path.join(root, 'ws1'), 'rev-parse', 'origin/main'), git(path.join(root, 'ws1'), 'rev-parse', 'HEAD'));
-      assert.equal(git(path.join(root, 'ws1'), 'status', '--porcelain'), '');
+      const ws1 = path.join(root, 'ws1');
+      assert.equal(git(ws1, 'rev-parse', 'origin/main'), git(ws1, 'rev-parse', 'HEAD'));
+      assert.equal(git(ws1, 'status', '--porcelain'), '');
+      assert.deepEqual(stages(), []);
+      // The workspace is complete on its own, without the stage.
+      execFileSync('git', ['fsck', '--connectivity-only'], { cwd: ws1, env: gitEnv, stdio: 'ignore' });
+      noToken(stage, apply);
     });
 
-    await check('pull with auth for another host: credential not sent, pull fails', async () => {
-      const before = seen.authorized;
-      const r = await post('/pull', { workspaceId: 'ws1', auth: { ...auth, host: 'other.example' } });
-      assert.equal(r.status, 500, r.text);
-      assert.equal(seen.authorized, before, 'token reached the git server');
-      assert.ok(!r.text.includes(GIT_TOKEN));
-    });
-
-    await check('pull rejects auth without host', async () => {
-      const r = await post('/pull', { workspaceId: 'ws1', auth });
+    await check('git service: auth bound to another host is refused before any request', async () => {
+      const before = seen.authorized + seen.rejected;
+      const o = await post('/origin', { workspaceId: 'ws1' });
+      const r = await gitPost('/stage/fetch', {
+        workspaceId: 'ws1', url: o.body.url, mergeRef: 'refs/heads/main', head: o.body.pull.head, auth: { ...auth, host: 'other.example' },
+      });
       assert.equal(r.status, 400, r.text);
+      assert.equal(seen.authorized + seen.rejected, before, 'request reached the git server');
+      assert.deepEqual(stages(), []);
+    });
+
+    await check('git service: url with userinfo, malformed auth, bad refs and ids are refused', async () => {
+      const cases = [
+        ['/stage/clone', { url: tokenUrl, auth }],
+        ['/stage/clone', { url: cleanUrl, auth: { username: 'a\nb', password: 'x' } }],
+        ['/stage/clone', { url: cleanUrl }],
+        ['/stage/clone', { url: 'ext::sh -c id', auth }],
+        ['/stage/clone', { url: cleanUrl, auth, branch: '--upload-pack=x' }],
+        ['/stage/fetch', { workspaceId: 'ws1', url: cleanUrl, mergeRef: 'refs/tags/x', auth: pullAuth }],
+        ['/stage/fetch', { workspaceId: '../x', url: cleanUrl, mergeRef: 'refs/heads/main', auth: pullAuth }],
+        ['/stage/fetch', { workspaceId: 'ws1', url: cleanUrl, mergeRef: 'refs/heads/main', head: 'HEAD', auth: pullAuth }],
+        ['/stage/fetch', { workspaceId: 'ws1', url: cleanUrl, mergeRef: 'refs/heads/main', auth }],
+        ['/stage/delete', { stageId: '../../etc' }],
+      ];
+      for (const [route, body] of cases) {
+        const r = await gitPost(route, body);
+        assert.equal(r.status, 400, `${route} ${JSON.stringify(body)}: ${r.text}`);
+        noToken(r);
+      }
+      const unauth = await gitPost('/stage/clone', { url: cleanUrl, auth }, 'wrong-token-0123456789');
+      assert.equal(unauth.status, 401);
+      assert.deepEqual(stages(), []);
+    });
+
+    await check('git service: a symlinked or malformed .git/shallow is refused (no read outside the workspace)', async () => {
+      const ws1 = path.join(root, 'ws1');
+      const shallow = path.join(ws1, '.git', 'shallow');
+      const saved = fs.readFileSync(shallow, 'utf8');
+      const o = await post('/origin', { workspaceId: 'ws1' });
+      const body = { workspaceId: 'ws1', url: o.body.url, mergeRef: 'refs/heads/main', head: o.body.pull.head, auth: pullAuth };
+      fs.rmSync(shallow);
+      fs.symlinkSync('/etc/hostname', shallow);
+      const r1 = await gitPost('/stage/fetch', body);
+      fs.rmSync(shallow);
+      fs.writeFileSync(shallow, 'not-a-sha\n');
+      const r2 = await gitPost('/stage/fetch', body);
+      fs.writeFileSync(shallow, saved);
+      assert.equal(r1.status, 409, r1.text);
+      assert.equal(r2.status, 409, r2.text);
+      assert.deepEqual(stages(), []);
+    });
+
+    await check('git service: .git/objects pointing outside the workspace is refused', async () => {
+      fs.mkdirSync(path.join(root, 'wsobj', '.git'), { recursive: true });
+      fs.symlinkSync(path.join(root, 'ws1', '.git', 'objects'), path.join(root, 'wsobj', '.git', 'objects'));
+      const r = await gitPost('/stage/fetch', { workspaceId: 'wsobj', url: cleanUrl, mergeRef: 'refs/heads/main', auth: pullAuth });
+      assert.equal(r.status, 409, r.text);
     });
 
     await check('pull without credentials on a clean remote fails, without echoing anything secret', async () => {
       addUpstreamCommit('c.txt', 'three\n');
-      const r = await post('/pull', { workspaceId: 'ws2' });
+      const r = await post('/pull', { workspaceId: 'ws1' });
       assert.equal(r.status, 500, r.text);
-      assert.ok(!r.text.includes(GIT_TOKEN));
+      noToken(r);
     });
 
-    await check('legacy workspace: token URL in origin is cleaned on pull, pull still authenticates', async () => {
-      git(path.join(root, 'ws2'), 'remote', 'set-url', 'origin', tokenUrl);
-      git(path.join(root, 'ws2'), 'remote', 'set-url', '--push', 'origin', tokenUrl);
-      const r = await post('/pull', { workspaceId: 'ws2' });
-      assert.equal(r.status, 200, r.text);
-      assert.equal(fs.readFileSync(path.join(root, 'ws2', 'c.txt'), 'utf8'), 'three\n');
-      assert.ok(!configOf('ws2').includes(GIT_TOKEN), 'token still in .git/config');
-      assert.equal(originOf('ws2'), cleanUrl);
-      assert.ok(!r.text.includes(GIT_TOKEN), 'token in response');
+    await check('legacy workspace: token URL in origin is scrubbed and no longer used, nothing echoed', async () => {
+      const ws1 = path.join(root, 'ws1');
+      git(ws1, 'remote', 'set-url', 'origin', tokenUrl);
+      git(ws1, 'remote', 'set-url', '--push', 'origin', tokenUrl);
+      const before = seen.authorized;
+      const r = await post('/pull', { workspaceId: 'ws1' });
+      assert.equal(r.status, 500, r.text);
+      assert.equal(seen.authorized, before, 'legacy token was used');
+      assert.ok(!configOf('ws1').includes(GIT_TOKEN), 'token still in .git/config');
+      assert.equal(originOf('ws1'), cleanUrl);
+      noToken(r);
+      // The project token (via the git service) still pulls.
+      const { apply } = await stagedPull('ws1', pullAuth);
+      assert.equal(apply.status, 200, apply.text);
+      assert.equal(fs.readFileSync(path.join(ws1, 'c.txt'), 'utf8'), 'three\n');
     });
 
     await check('legacy workspace: /status also cleans embedded tokens (remote names with spaces too)', async () => {
-      const ws2 = path.join(root, 'ws2');
-      git(ws2, 'remote', 'set-url', 'origin', tokenUrl);
-      git(ws2, 'remote', 'add', 'other', `https://oauth2:${GIT_TOKEN}@gitlab.example.invalid/g/r.git`);
-      git(ws2, 'config', 'remote.my remote.url', `https://oauth2:${GIT_TOKEN}@gitlab.example.invalid/g/s.git`);
-      const r = await post('/status', { workspaceId: 'ws2' });
+      const ws1 = path.join(root, 'ws1');
+      git(ws1, 'remote', 'set-url', 'origin', tokenUrl);
+      git(ws1, 'remote', 'add', 'other', `https://oauth2:${GIT_TOKEN}@gitlab.example.invalid/g/r.git`);
+      git(ws1, 'config', 'remote.my remote.url', `https://oauth2:${GIT_TOKEN}@gitlab.example.invalid/g/s.git`);
+      const r = await post('/status', { workspaceId: 'ws1' });
       assert.equal(r.status, 200, r.text);
-      assert.ok(!configOf('ws2').includes(GIT_TOKEN), 'token still in .git/config');
-      assert.equal(originOf('ws2'), cleanUrl);
-      assert.equal(git(ws2, 'config', '--get', 'remote.other.url').trim(), 'https://gitlab.example.invalid/g/r.git');
-      assert.equal(git(ws2, 'config', '--get', 'remote.my remote.url').trim(), 'https://gitlab.example.invalid/g/s.git');
+      assert.ok(!configOf('ws1').includes(GIT_TOKEN), 'token still in .git/config');
+      assert.equal(originOf('ws1'), cleanUrl);
+      assert.equal(git(ws1, 'config', '--get', 'remote.other.url').trim(), 'https://gitlab.example.invalid/g/r.git');
+      assert.equal(git(ws1, 'config', '--get', 'remote.my remote.url').trim(), 'https://gitlab.example.invalid/g/s.git');
     });
 
-    await check('PoC /pull: planted local + ~/.gitconfig never run next to the token', async () => {
+    await check('PoC pull: planted local + ~/.gitconfig never run next to the token', async () => {
       const ws1 = path.join(root, 'ws1');
       git(ws1, 'config', 'filter.x.smudge', `'${leak}' pull-smudge cat`);
       fs.writeFileSync(path.join(ws1, '.git', 'info', 'attributes'), '* filter=x\n');
@@ -302,41 +437,73 @@ async function main() {
       git(ws1, 'config', `url.ext::sh -c '${leak} pull-ext' .insteadOf`, `http://${gitHost}/`);
       fs.writeFileSync(path.join(home, '.gitconfig'), plantedHome.replace(/home-/g, 'pullhome-'));
       addUpstreamCommit('d.txt', 'four\n');
-      const r = await post('/pull', { workspaceId: 'ws1', auth: pullAuth });
+      const { stage, apply } = await stagedPull('ws1', pullAuth);
       fs.rmSync(path.join(home, '.gitconfig'));
-      assert.equal(r.status, 200, r.text);
+      assert.equal(stage.status, 200, stage.text);
+      assert.equal(apply.status, 200, apply.text);
       assert.equal(fs.readFileSync(path.join(root, 'ws1', 'd.txt'), 'utf8'), 'four\n');
       assert.ok(ran('pull-smudge'), 'smudge filter did not run at all (vector not exercised)');
       assert.deepEqual(leaked(), [], 'token reached a planted command');
       assert.ok(!proxySeen.some((l) => l.includes(Buffer.from(`${GIT_USER}:${GIT_TOKEN}`).toString('base64'))), 'token reached the proxy');
     });
 
-    await check('PoC /clone: planted ~/.gitconfig + committed .gitattributes never see the token', async () => {
+    await check('PoC clone: planted ~/.gitconfig + committed .gitattributes never see the token', async () => {
       fs.writeFileSync(path.join(seed, '.gitattributes'), '* filter=x\n');
       addUpstreamCommit('e.txt', 'five\n');
       fs.writeFileSync(path.join(home, '.gitconfig'), plantedHome.replace(/home-/g, 'clonehome-'));
-      const r = await post('/clone', { workspaceId: 'ws6', repoUrl: cleanUrl, auth });
+      const { stage, apply } = await stagedClone('ws6', cleanUrl, auth);
       fs.rmSync(path.join(home, '.gitconfig'));
-      assert.equal(r.status, 200, r.text);
+      assert.equal(stage.status, 200, stage.text);
+      assert.equal(apply.status, 200, apply.text);
       assert.equal(fs.readFileSync(path.join(root, 'ws6', 'e.txt'), 'utf8'), 'five\n');
       assert.ok(ran('clonehome-smudge'), 'smudge filter did not run at checkout (vector not exercised)');
       assert.deepEqual(leaked(), [], 'token reached a planted command');
       assert.ok(!proxySeen.some((l) => l.includes(Buffer.from(`${GIT_USER}:${GIT_TOKEN}`).toString('base64'))), 'token reached the proxy');
     });
 
-    await check('failed clone with wrong token: no secret in the error response', async () => {
-      const wrong = 'glpat-WRONGsecret99';
-      const r = await post('/clone', { workspaceId: 'ws3', repoUrl: `http://oauth2:${wrong}@${gitHost}/repo.git` });
-      assert.equal(r.status, 500, r.text);
-      assert.ok(!r.text.includes(wrong), 'wrong token echoed');
-      const r2 = await post('/clone', { workspaceId: 'ws4', repoUrl: cleanUrl, auth: { username: 'oauth2', password: wrong } });
-      assert.equal(r2.status, 500, r2.text);
-      assert.ok(!r2.text.includes(wrong), 'wrong token echoed');
+    await check('staged clone of a branch, and of an empty repository', async () => {
+      git(seed, 'checkout', '-q', '-b', 'dev');
+      fs.writeFileSync(path.join(seed, 'dev.txt'), 'dev\n');
+      git(seed, 'add', '.');
+      git(seed, 'commit', '-qm', 'dev');
+      git(seed, 'push', '-q', path.join(repos, 'repo.git'), 'dev');
+      git(seed, 'checkout', '-q', 'main');
+      const b = await stagedClone('ws7', cleanUrl, auth, 'dev');
+      assert.equal(b.apply.status, 200, b.apply.text);
+      assert.ok(fs.existsSync(path.join(root, 'ws7', 'dev.txt')));
+      assert.equal(git(path.join(root, 'ws7'), 'symbolic-ref', '--short', 'HEAD').trim(), 'dev');
+      git(tmp, 'init', '-q', '--bare', path.join(repos, 'empty.git'));
+      const e = await stagedClone('ws8', `http://${gitHost}/empty.git`, auth);
+      assert.equal(e.apply.status, 200, e.apply.text);
+      assert.equal(originOf('ws8'), `http://${gitHost}/empty.git`);
+      assert.deepEqual(stages(), []);
     });
 
-    await check('clone rejects malformed auth', async () => {
-      const r = await post('/clone', { workspaceId: 'ws5', repoUrl: cleanUrl, auth: { username: 'a\nb', password: 'x' } });
-      assert.equal(r.status, 400, r.text);
+    await check('failed clone with wrong token: no secret in the error response, no stage left', async () => {
+      const wrong = 'glpat-WRONGsecret99';
+      const r = await gitPost('/stage/clone', { url: cleanUrl, auth: { username: 'oauth2', password: wrong } });
+      assert.equal(r.status, 500, r.text);
+      assert.ok(!r.text.includes(wrong), 'wrong token echoed');
+      assert.deepEqual(stages(), []);
+    });
+
+    await check('a stage is readable for the sidecar only once published; stale stages are swept', async () => {
+      const s = await gitPost('/stage/clone', { url: cleanUrl, auth });
+      assert.equal(s.status, 200, s.text);
+      const dir = path.join(staging, s.body.stageId);
+      assert.equal(fs.statSync(dir).mode & 0o777, 0o755);
+      await gitPost('/stage/delete', { stageId: s.body.stageId });
+      assert.equal(fs.existsSync(dir), false);
+      const stale = path.join(staging, `dg-stage-${'b'.repeat(24)}`);
+      fs.mkdirSync(stale);
+      const old = new Date(Date.now() - 3_600_000);
+      fs.utimesSync(stale, old, old);
+      const other = path.join(staging, 'not-a-stage');
+      fs.mkdirSync(other);
+      fs.utimesSync(other, old, old);
+      await new Promise((r) => setTimeout(r, 700));
+      assert.equal(fs.existsSync(stale), false, 'stale stage not swept');
+      assert.equal(fs.existsSync(other), true, 'foreign directory removed');
     });
 
     await check('terminal path: git with the credential helper + GITEA_* env authenticates (no token on disk)', async () => {

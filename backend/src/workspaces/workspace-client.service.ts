@@ -38,6 +38,46 @@ export interface SidecarProcessResult {
 
 export interface CloneResponse extends SidecarProcessResult { ok: true }
 export interface PullResponse extends SidecarProcessResult { ok: true }
+
+/** What a staged pull needs from the workspace, as the sidecar's /origin reports it. */
+export type PullTarget = { mergeRef: string; head: string | null } | { error: string };
+export interface OriginResponse { url: string | null; pull?: PullTarget }
+
+/** A finished stage of the git service (T-545). */
+interface StageResponse extends SidecarProcessResult { ok: true; stageId: string; sha?: string }
+
+/**
+ * Splits userinfo off an http(s) URL: `{ url, auth }` with the credential a
+ * user typed into the URL, or `auth: null` and the URL unchanged.
+ */
+export function splitUrlAuth(rawUrl: string): { url: string; auth: { username: string; password: string } | null } {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return { url: rawUrl, auth: null };
+  }
+  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || (!parsed.username && !parsed.password)) {
+    return { url: rawUrl, auth: null };
+  }
+  const decode = (s: string): string => {
+    try { return decodeURIComponent(s); } catch { return s; }
+  };
+  const auth = { username: decode(parsed.username), password: decode(parsed.password) };
+  parsed.username = '';
+  parsed.password = '';
+  return { url: parsed.toString(), auth };
+}
+
+/** Output of a stage step followed by the sidecar's step, as one result. */
+function joinOutput<T extends SidecarProcessResult>(stage: SidecarProcessResult, apply: T): T {
+  return {
+    ...apply,
+    stdout: `${stage.stdout ?? ''}${apply.stdout ?? ''}`,
+    stderr: `${stage.stderr ?? ''}${apply.stderr ?? ''}`,
+    truncated: Boolean(stage.truncated || apply.truncated),
+  };
+}
 export interface ReadResponse { size: number; content: string }
 export interface ReadTextResponse { size: number; content: string; hash: string }
 export interface WriteTextResponse { path: string; hash: string; size: number }
@@ -107,12 +147,16 @@ export class WorkspaceClient {
   private readonly logger = new Logger(WorkspaceClient.name);
   private readonly baseUrl: string;
   private readonly token: string;
+  private readonly gitBaseUrl: string;
+  private readonly gitToken: string;
   private readonly defaultTimeoutMs = 60_000;
   private readonly cloneTimeoutMs = 5 * 60_000;
 
   constructor(private readonly http: HttpService) {
     this.baseUrl = (process.env.WORKSPACE_API_URL || 'http://workspace:9000').replace(/\/$/, '');
     this.token = process.env.WORKSPACE_API_TOKEN || '';
+    this.gitBaseUrl = (process.env.WORKSPACE_GIT_API_URL || 'http://workspace-git:9100').replace(/\/$/, '');
+    this.gitToken = process.env.WORKSPACE_GIT_API_TOKEN || this.token;
   }
 
   isConfigured(): boolean {
@@ -125,10 +169,31 @@ export class WorkspaceClient {
         'Workspace sidecar is not configured — set WORKSPACE_API_TOKEN to enable workspace_* tools',
       );
     }
+    return this.send<T>('sidecar', this.baseUrl, this.token, endpoint, body, timeoutMs);
+  }
+
+  /** Request to the git service (T-545), the only holder of Git tokens. */
+  private async postGit<T>(endpoint: string, body: Record<string, unknown>, timeoutMs?: number): Promise<T> {
+    if (!this.gitToken) {
+      throw new ServiceUnavailableException(
+        'Workspace git service is not configured — set WORKSPACE_GIT_API_TOKEN or WORKSPACE_API_TOKEN',
+      );
+    }
+    return this.send<T>('git service', this.gitBaseUrl, this.gitToken, endpoint, body, timeoutMs);
+  }
+
+  private async send<T>(
+    label: string,
+    baseUrl: string,
+    token: string,
+    endpoint: string,
+    body: Record<string, unknown>,
+    timeoutMs?: number,
+  ): Promise<T> {
     try {
       const response = await firstValueFrom(
-        this.http.post<T>(`${this.baseUrl}${endpoint}`, body, {
-          headers: { Authorization: `Bearer ${this.token}` },
+        this.http.post<T>(`${baseUrl}${endpoint}`, body, {
+          headers: { Authorization: `Bearer ${token}` },
           timeout: timeoutMs ?? this.defaultTimeoutMs,
         }),
       );
@@ -140,15 +205,24 @@ export class WorkspaceClient {
       if (isAxiosError<{ error?: string }>(err) && err.response) {
         const remoteMsg = err.response.data?.error || err.response.statusText;
         throw errorWithCause(
-          `sidecar ${err.response.status} ${endpoint}: ${remoteMsg}`,
+          `${label} ${err.response.status} ${endpoint}: ${remoteMsg}`,
           err,
         );
       }
       const msg = errorMessage(err);
-      this.logger.warn(`sidecar transport error on ${endpoint}: ${msg}`);
+      this.logger.warn(`${label} transport error on ${endpoint}: ${msg}`);
       throw new ServiceUnavailableException(
-        `workspace sidecar unreachable at ${this.baseUrl} (${msg})`,
+        `workspace ${label} unreachable at ${baseUrl} (${msg})`,
       );
+    }
+  }
+
+  /** Best effort: a stage left behind is swept by the git service after 30 min. */
+  private async deleteStage(stageId: string): Promise<void> {
+    try {
+      await this.postGit('/stage/delete', { stageId });
+    } catch (err: unknown) {
+      this.logger.warn(`git service: stage ${stageId} not deleted: ${errorMessage(err)}`);
     }
   }
 
@@ -175,41 +249,79 @@ export class WorkspaceClient {
   }
 
   /**
-   * `auth` travels beside the URL, never inside it: the sidecar gives it to
-   * git via the clone process's env, so it never lands in `.git/config`.
+   * Clone into a workspace. A credential (`auth`, or userinfo typed into the
+   * URL, which wins) never reaches the sidecar (T-545): the git service clones
+   * with it into a stage, the sidecar takes the stage over without one, then
+   * the stage is deleted. `.git/config` only ever sees the plain URL.
    */
-  clone(
+  async clone(
     workspaceId: string,
     repoUrl: string,
     branch?: string,
     auth?: { username: string; password: string } | null,
   ): Promise<CloneResponse> {
-    return this.post<CloneResponse>(
-      '/clone',
-      { workspaceId, repoUrl, branch, ...(auth ? { auth } : {}) },
+    const split = splitUrlAuth(repoUrl);
+    const credential = split.auth ?? auth ?? null;
+    if (!credential) {
+      return this.post<CloneResponse>('/clone', { workspaceId, repoUrl: split.url, branch }, this.cloneTimeoutMs);
+    }
+    const stage = await this.postGit<StageResponse>(
+      '/stage/clone',
+      { url: split.url, branch, auth: credential },
       this.cloneTimeoutMs,
     );
-  }
-
-  /** Credential-free `origin` URL (the sidecar scrubs legacy token URLs first). */
-  origin(workspaceId: string): Promise<{ url: string | null }> {
-    return this.post<{ url: string | null }>('/origin', { workspaceId });
+    try {
+      const applied = await this.post<CloneResponse>(
+        '/clone',
+        { workspaceId, repoUrl: split.url, branch, stageId: stage.stageId },
+        this.cloneTimeoutMs,
+      );
+      return joinOutput(stage, applied);
+    } finally {
+      await this.deleteStage(stage.stageId);
+    }
   }
 
   /**
-   * `auth` is bound to `auth.host`: the sidecar uses it only if `origin` is
-   * https on that host, and only in a git process that reads none of the
-   * workspace's own git configuration.
+   * Credential-free `origin` URL (the sidecar scrubs legacy token URLs first)
+   * and what a staged pull needs (`pull`).
    */
-  pull(
+  origin(workspaceId: string): Promise<OriginResponse> {
+    return this.post<OriginResponse>('/origin', { workspaceId });
+  }
+
+  /**
+   * Pull into a workspace. With `auth` (bound to `auth.host`) the git service
+   * fetches the upstream branch into a stage — it checks again that origin is
+   * https on that host — and the sidecar fast-forwards from the stage without
+   * any credential (T-545). Without `auth` the sidecar pulls on its own.
+   */
+  async pull(
     workspaceId: string,
     auth?: { username: string; password: string; host: string } | null,
   ): Promise<PullResponse> {
-    return this.post<PullResponse>(
-      '/pull',
-      { workspaceId, ...(auth ? { auth } : {}) },
+    if (!auth) {
+      return this.post<PullResponse>('/pull', { workspaceId }, this.cloneTimeoutMs);
+    }
+    const origin = await this.origin(workspaceId);
+    const target = origin.pull;
+    if (!origin.url || !target) throw new ConflictException('workspace has no origin to pull from');
+    if ('error' in target) throw new ConflictException(target.error);
+    const stage = await this.postGit<StageResponse>(
+      '/stage/fetch',
+      { workspaceId, url: origin.url, mergeRef: target.mergeRef, head: target.head, auth },
       this.cloneTimeoutMs,
     );
+    try {
+      const applied = await this.post<PullResponse>(
+        '/pull',
+        { workspaceId, stageId: stage.stageId, sha: stage.sha },
+        this.cloneTimeoutMs,
+      );
+      return joinOutput(stage, applied);
+    } finally {
+      await this.deleteStage(stage.stageId);
+    }
   }
 
   tree(workspaceId: string, path?: string, depth?: number): Promise<TreeResponse> {
