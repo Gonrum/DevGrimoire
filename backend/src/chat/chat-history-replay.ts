@@ -2,6 +2,7 @@ import { isRecord } from '../common/narrow';
 import { placeLine, placeVisible, turnsOf } from './chat-place';
 import type { LlmMessage } from './chat-llm.service';
 import { withCodeRefs } from './code-refs';
+import { isBareInterruptedMarker } from './interrupted-turn';
 import type { ChatMessage } from './schemas/chat-session.schema';
 
 /** Upper bound of the synthetic text replayed for a tool-only assistant turn. */
@@ -64,7 +65,8 @@ export function summarizeToolCalls(calls: readonly { name?: string; arguments?: 
  * `limit` kept. An assistant turn without text but with tool calls (stored
  * IDE agent turn) is replayed as a short summary of its calls, so roles keep
  * alternating (strict chat templates refuse two user messages in a row) and
- * the agent remembers what it did. An assistant turn with neither is dropped
+ * the agent remembers what it did; likewise a failed tool-only turn that
+ * stored only the cut-off marker. An assistant turn with neither is dropped
  * (providers refuse empty messages).
  *
  * `withPlaces` (dock sessions): turns asked at a place the current actor may
@@ -87,6 +89,13 @@ export function historyToLlmMessages(
     if (m.role === 'system') continue;
     if (m.role === 'assistant' && m.content.trim() === '') {
       if (m.toolCalls && m.toolCalls.length > 0) out.push({ role: 'assistant', content: summarizeToolCalls(m.toolCalls) });
+      continue;
+    }
+    // A tool-only turn that failed later stores just the cut-off marker
+    // (T-562): replay the call summary (its own 500-char budget) with the
+    // marker after it, so the agent knows what it did and that it was cut off.
+    if (m.role === 'assistant' && m.toolCalls && m.toolCalls.length > 0 && isBareInterruptedMarker(m.content)) {
+      out.push({ role: 'assistant', content: `${summarizeToolCalls(m.toolCalls)}\n${m.content.trim()}` });
       continue;
     }
     const content = m.role === 'user' && m.codeRefs && m.codeRefs.length > 0 ? withCodeRefs(m.content, m.codeRefs) : m.content;

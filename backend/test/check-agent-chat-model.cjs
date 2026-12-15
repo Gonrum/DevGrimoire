@@ -414,6 +414,50 @@ const USER = oid().toString();
     assert.match(many, /… \+\d+\]$/);
   });
 
+  await check('M6 (T-562): failed tool-only turn replays the tool summary plus the cut-off marker', async () => {
+    const { historyToLlmMessages, TOOL_SUMMARY_MAX_CHARS } = loadCompiled('chat/chat-history-replay.js');
+    const { markInterruptedTurn, isBareInterruptedMarker } = loadCompiled('chat/interrupted-turn.js');
+    const marker = markInterruptedTurn('', 'Anthropic stream error (overloaded_error): Overloaded');
+    assert.equal(marker, '[Antwort abgebrochen: Anthropic stream error (overloaded_error): Overloaded]');
+    assert.equal(isBareInterruptedMarker(marker), true);
+    const calls = [
+      { id: 'a', name: 'ws_write', arguments: '{"path":"a.js","content":"x"}', success: true },
+      { id: 'b', name: 'ws_exec', arguments: '{"command":"npm test"}', success: true },
+    ];
+    const out = historyToLlmMessages([
+      { role: 'user', content: 'Bau a.js' },
+      { role: 'assistant', content: marker, toolCalls: calls },
+      { role: 'user', content: 'weiter' },
+    ], 10);
+    assert.deepEqual(out.map((m) => m.role), ['user', 'assistant', 'user']);
+    assert.equal(out[1].content, `[Werkzeuge: ws_write a.js ✓, ws_exec npm test ✓]\n${marker}`);
+    // The summary keeps its own budget; the marker comes after it.
+    const many = Array.from({ length: 200 }, (_, i) => ({ name: 'ws_read', arguments: JSON.stringify({ path: `d/${'x'.repeat(80)}-${i}` }), success: true }));
+    const long = historyToLlmMessages([{ role: 'user', content: 'q' }, { role: 'assistant', content: marker, toolCalls: many }], 10)[1].content;
+    const [summary, tail] = long.split('\n');
+    assert.ok(summary.length <= TOOL_SUMMARY_MAX_CHARS, String(summary.length));
+    assert.equal(tail, marker);
+    // Text plus marker replays as stored (the text carries the turn).
+    const withText = markInterruptedTurn('Die halbe', 'x');
+    assert.equal(isBareInterruptedMarker(withText), false);
+    assert.equal(historyToLlmMessages([{ role: 'user', content: 'q' }, { role: 'assistant', content: withText, toolCalls: calls }], 10)[1].content, withText);
+    // Marker text without tool calls replays as stored.
+    assert.equal(historyToLlmMessages([{ role: 'user', content: 'q' }, { role: 'assistant', content: marker }], 10)[1].content, marker);
+  });
+
+  await check('M7 (T-562): the marker reason is plain text, bracket-safe and capped', async () => {
+    const { markInterruptedTurn, isBareInterruptedMarker } = loadCompiled('chat/interrupted-turn.js');
+    const m = markInterruptedTurn('', 'bad ] input [x](https://e.example) `code` **bold** ~~s~~ <https://a.example>\nline2');
+    assert.equal(m, "[Antwort abgebrochen: bad ) input (x)(https://e.example) 'code' bold s (https://a.example) line2]");
+    assert.equal(isBareInterruptedMarker(m), true);
+    const inner = m.slice('[Antwort abgebrochen: '.length, -1);
+    assert.ok(!/[[\]`<>*~\n]/.test(inner), inner);
+    const capped = markInterruptedTurn('', 'y'.repeat(1000));
+    assert.equal(capped.length, '[Antwort abgebrochen: '.length + 200 + 1);
+    assert.ok(capped.endsWith('…]'));
+    assert.equal(markInterruptedTurn('', ' \n '), '[Antwort abgebrochen: Fehler]');
+  });
+
   console.log(`\n${total - failures}/${total} checks passed`);
   process.exit(failures ? 1 : 0);
 })();

@@ -880,6 +880,17 @@ async function main() {
     assert.equal(env.appended.filter((m) => m.role === 'assistant').length, 0);
   });
 
+  await check('T-562: IDE tools ran, then an error before any text -> tool-only turn stored with the bare marker', async () => {
+    const failing = async function* () { yield* []; throw new Error('OpenAI-protocol stream error: Model unloaded'); };
+    const env = makeEnv({ agentMode: 'direct', rounds: [round(tc('r1', 'ws_tree', {})), failing] });
+    const res = await send(env);
+    assert.equal(ofType(res, 'error').length, 1, JSON.stringify(res.events));
+    const stored = env.appended.filter((m) => m.role === 'assistant');
+    assert.equal(stored.length, 1);
+    assert.equal(stored[0].content, '[Antwort abgebrochen: OpenAI-protocol stream error: Model unloaded]');
+    assert.deepEqual(stored[0].toolCalls.map((t) => t.id), ['r1'], 'the replay builds its tool summary from these');
+  });
+
   await check('T-562: a successful turn is stored without a cut-off marker', async () => {
     const env = makeEnv({ ide: false, rounds: [[{ type: 'content', delta: 'Ganz' }, { type: 'finish', reason: 'stop' }]] });
     await send(env);
