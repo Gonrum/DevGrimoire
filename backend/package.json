@@ -131,6 +131,7 @@
     "check:ssh-upload-integrity": "node scripts/ssh-upload-integrity-check.cjs",
     "check:git-providers": "node scripts/git-providers-behaviour-check.cjs",
     "check:chat-tool-definitions": "node scripts/chat-tool-definitions-check.cjs",
+    "check:mcp-ui-terms": "node scripts/mcp-ui-terms-check.cjs",
     "check:harness-schema": "node scripts/harness-schema-check.cjs",
     "check:harness-resolve": "node scripts/harness-resolve-units-check.cjs",
     "check:harness-service": "node scripts/harness-service-units-check.cjs",

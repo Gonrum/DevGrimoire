@@ -142,6 +142,7 @@ import { HttpRequestMethod } from './http-requests/schemas/saved-request.schema'
 import type { WorkflowNodeDto, WorkflowEdgeDto } from './workflows/dto/workflow.dto';
 import type { CustomerTemplateItemDto } from './customer-templates/dto/customer-template.dto';
 import type { WorkspaceStatus } from './workspaces/schemas/workspace.schema';
+import { withUiTerms } from './mcp-ui-terms';
 /*
  * Argument-Leser und Dokument-Helfer liegen seit M-52/T-457 gemeinsam in
  * `common/tool-args.ts` — dieselben Helfer lagen vorher hier und in
@@ -725,7 +726,7 @@ export interface McpServices {
   kubeWritesService: KubeWritesService;
 }
 
-const tools = [
+const rawTools = [
   {
     name: 'project_create',
     description: 'Create a new project to track',
@@ -4800,6 +4801,9 @@ const tools = [
     },
   },
 ];
+
+// Every description ends with the UI term(s), see mcp-ui-terms.ts.
+const tools = withUiTerms(rawTools);
 
 function isToolAllowed(toolName: string): boolean {
   const apiKey = RequestContext.getApiKey();
