@@ -64,6 +64,12 @@ function makeModel() {
         return d;
       },
     }),
+    findOneAndDelete: (filter) => ({
+      exec: async () => {
+        const i = store.findIndex((x) => String(x._id) === String(filter._id) && (!filter.userId || String(x.userId) === String(filter.userId)));
+        return i < 0 ? null : store.splice(i, 1)[0];
+      },
+    }),
     updateOne: (filter, update) => ({
       exec: async () => {
         const d = store.find(sift(filter));
@@ -213,6 +219,28 @@ const pb = { projectId: B, label: 'Beta' };
     assert.equal(statusOf(notFound), 404);
     await svc.updateTitle(String(model.store[0]._id), ' neu ', U);
     assert.equal(model.store[0].title, 'neu');
+  });
+
+  await check('deleteSession: owner+scope check (restricted -> 403 and kept, in scope ok, dock ok, foreign owner -> 404)', async () => {
+    const { svc, model } = mk();
+    const actor = { userId: U, username: 'u', role: 'admin', projectScopeMode: 'allowlist', allowedProjectIds: [String(A)], customerScopeMode: 'none' };
+    const asActor = (fn) => RequestContext.run(actor, undefined, fn);
+    const out = { _id: oid(), title: 'b', userId: U, projectId: B, messages: [] };
+    const inn = { _id: oid(), title: 'a', userId: U, projectId: A, messages: [] };
+    const dock = { _id: oid(), title: 'd', userId: U, messages: [msg('user', 'q', pb), msg('assistant', 'r')] };
+    model.store.push(out, inn, dock);
+    let err;
+    try { await asActor(() => svc.deleteSession(String(out._id), U)); } catch (e) { err = e; }
+    assert.ok(err); assert.equal(statusOf(err), 403);
+    assert.equal(model.store.length, 3);
+    await asActor(() => svc.deleteSession(String(inn._id), U));
+    assert.ok(!model.store.includes(inn));
+    await asActor(() => svc.deleteSession(String(dock._id), U));
+    assert.ok(!model.store.includes(dock));
+    err = undefined;
+    try { await asActor(() => svc.deleteSession(String(out._id), String(oid()))); } catch (e) { err = e; }
+    assert.ok(err); assert.equal(statusOf(err), 404);
+    assert.ok(model.store.includes(out));
   });
 
   await check('cascade: project/customer deleted events, errors only logged', async () => {

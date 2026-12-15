@@ -346,6 +346,10 @@ export class ChatService implements OnModuleInit {
   }
 
   async deleteSession(id: string, userId?: string): Promise<void> {
+    // Same owner and scope check as reading the session: a key narrowed below
+    // the session's owner may not delete it either (foreign owner -> 404,
+    // out of scope -> 403). Dock sessions carry no project/customer and pass.
+    await this.findById(id, userId);
     const filter: Record<string, unknown> = { _id: id };
     if (userId) filter.userId = userId;
     const deleted = await this.chatModel.findOneAndDelete(filter).exec();
