@@ -22,12 +22,13 @@ import {
   RemoteSessionDriver,
   SSH_EXEC_MAX_OUTPUT_BYTES,
   SSH_SESSION_IDLE_MS,
+  SSH_SESSION_MAX_AGENT_EXEC,
   SSH_SESSION_MAX_EXEC,
   SSH_SESSION_OP_TIMEOUT_MS,
   isRemoteError,
   parseProbeOutput,
 } from './remote-session';
-import type { RemoteDriverFactory } from './remote-session';
+import type { RemoteDriverFactory, RemoteExecLane } from './remote-session';
 import { createSsh2Driver } from './ssh2-remote-session';
 
 /** DI token for the driver factory (checks replace it with a fake). */
@@ -58,10 +59,23 @@ interface EntryState {
   closed: boolean;
   /** The client or a channel reported loss while the entry was open. */
   lost: boolean;
-  execActive: number;
-  /** FIFO waiters for an exec slot; `true` = slot handed over, `false` = session closed. */
-  execQueue: Array<(granted: boolean) => void>;
+  /** Exec slots per lane (`ide`, `agent`), each with its own cap and FIFO. */
+  lanes: Record<RemoteExecLane, ExecLane>;
   probe?: Promise<RemoteProbe>;
+}
+
+interface ExecLane {
+  max: number;
+  active: number;
+  /** FIFO waiters for a slot; `true` = slot handed over, `false` = session closed. */
+  queue: Array<(granted: boolean) => void>;
+}
+
+function newLanes(): Record<RemoteExecLane, ExecLane> {
+  return {
+    ide: { max: SSH_SESSION_MAX_EXEC, active: 0, queue: [] },
+    agent: { max: SSH_SESSION_MAX_AGENT_EXEC, active: 0, queue: [] },
+  };
 }
 
 interface Entry extends EntryState {
@@ -90,7 +104,8 @@ export interface WithSessionOpts {
  *   which owns TOFU and credentials).
  * - Closed after `idleMs` without activity; in-flight operations and open
  *   streams count as activity until they settle / close.
- * - `exec` runs at most `SSH_SESSION_MAX_EXEC` at a time per session (FIFO).
+ * - `exec` runs at most `SSH_SESSION_MAX_EXEC` at a time per session (FIFO);
+ *   IDE-agent commands have their own `SSH_SESSION_MAX_AGENT_EXEC` slot(s).
  * - `disconnected`/`timeout` drop the session; retryable callers get one
  *   more attempt on a fresh session.
  *
@@ -173,8 +188,7 @@ export class SshWorkspaceSessions implements OnModuleDestroy {
       refs: 0,
       closed: false,
       lost: false,
-      execActive: 0,
-      execQueue: [],
+      lanes: newLanes(),
     };
     const entry: Entry = Object.assign(state, { ready: this.establish(state) });
     this.entries.set(workspaceId, entry);
@@ -264,7 +278,9 @@ export class SshWorkspaceSessions implements OnModuleDestroy {
     if (state.idleTimer) clearTimeout(state.idleTimer);
     state.idleTimer = undefined;
     if (this.entries.get(state.workspaceId) === state) this.entries.delete(state.workspaceId);
-    for (const waiter of state.execQueue.splice(0)) waiter(false);
+    for (const lane of Object.values(state.lanes)) {
+      for (const waiter of lane.queue.splice(0)) waiter(false);
+    }
     const live = state.live;
     if (live) {
       safe(() => live.driver.close());
@@ -358,9 +374,10 @@ export class SshWorkspaceSessions implements OnModuleDestroy {
       const terminateOnTimeout = opts.terminateOnTimeout !== false;
       const outputMode = opts.outputMode === 'headTail' ? 'headTail' : 'stop';
       const signal = opts.signal;
+      const lane = state.lanes[opts.lane === 'agent' ? 'agent' : 'ide'];
       const release = this.hold(state);
       try {
-        await this.acquireExec(state, signal);
+        await this.acquireExec(state, lane, signal);
         try {
           // An exec timeout closes only its own channel (the driver does that)
           // and keeps the session: a search returning partial results must not
@@ -371,7 +388,7 @@ export class SshWorkspaceSessions implements OnModuleDestroy {
             }),
           false);
         } finally {
-          this.releaseExec(state);
+          this.releaseExec(lane);
         }
       } finally {
         release();
@@ -436,23 +453,23 @@ export class SshWorkspaceSessions implements OnModuleDestroy {
   }
 
   /** An aborted `signal` rejects with `aborted`; a queued waiter then leaves the queue. */
-  private async acquireExec(state: EntryState, signal?: AbortSignal): Promise<void> {
+  private async acquireExec(state: EntryState, lane: ExecLane, signal?: AbortSignal): Promise<void> {
     if (state.closed) throw new RemoteError('disconnected', 'exec: SSH session closed');
     if (signal?.aborted) throw new RemoteError('aborted', 'exec aborted');
-    if (state.execActive < SSH_SESSION_MAX_EXEC) {
-      state.execActive += 1;
+    if (lane.active < lane.max) {
+      lane.active += 1;
       return;
     }
     let onAbort: (() => void) | undefined;
     const outcome = await new Promise<'granted' | 'closed' | 'aborted'>((resolve) => {
       const waiter = (granted: boolean): void => resolve(granted ? 'granted' : 'closed');
-      state.execQueue.push(waiter);
+      lane.queue.push(waiter);
       if (signal) {
         onAbort = () => {
-          const i = state.execQueue.indexOf(waiter);
+          const i = lane.queue.indexOf(waiter);
           // Already handed a slot: the grant wins and the driver sees the abort.
           if (i >= 0) {
-            state.execQueue.splice(i, 1);
+            lane.queue.splice(i, 1);
             resolve('aborted');
           }
         };
@@ -464,11 +481,11 @@ export class SshWorkspaceSessions implements OnModuleDestroy {
     if (outcome === 'aborted') throw new RemoteError('aborted', 'exec aborted');
   }
 
-  private releaseExec(state: EntryState): void {
-    const next = state.execQueue.shift();
-    // Slot handover: `execActive` stays as it is when a waiter takes over.
+  private releaseExec(lane: ExecLane): void {
+    const next = lane.queue.shift();
+    // Slot handover: `active` stays as it is when a waiter takes over.
     if (next) next(true);
-    else state.execActive -= 1;
+    else lane.active -= 1;
   }
 
   // -------------------------------------------------------------------------

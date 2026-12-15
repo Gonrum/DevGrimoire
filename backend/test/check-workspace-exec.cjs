@@ -291,6 +291,7 @@ const untilAborted = (signal) => new Promise((_, reject) => {
     assert.equal(opts.maxOutputBytes, 4096);
     assert.ok(!('env' in opts), 'no env toward the server');
     assert.equal(opts.outputMode, 'headTail');
+    assert.equal(opts.lane, 'agent', 'agent commands need their own exec slot (T-543)');
     assert.notEqual(opts.terminateOnTimeout, false);
     assert.ok(t.runs.every((o) => o.retryable !== true), 'exec is not retryable');
   });

@@ -146,6 +146,66 @@ function makeWorld() {
     svc.onModuleDestroy();
   });
 
+  await check('T-543: a long agent exec has its own slot, IDE execs keep both of theirs', async () => {
+    const w = makeWorld();
+    const gates = [];
+    let ideActive = 0;
+    let ideMax = 0;
+    const startedAgents = [];
+    w.execImpl[0] = async (command, opts) => {
+      assert.equal(opts.lane, undefined, 'the lane must not reach the driver');
+      if (command.startsWith('agent')) {
+        startedAgents.push(command);
+        await new Promise((r) => gates.push(r));
+        return { code: 0, stdout: command, stderr: '', truncated: false };
+      }
+      ideActive += 1;
+      ideMax = Math.max(ideMax, ideActive);
+      await sleep(5);
+      ideActive -= 1;
+      return { code: 0, stdout: command, stderr: '', truncated: false };
+    };
+    const svc = w.svc();
+    const agent1 = svc.withSession('ws1', 'c1', (s) => s.exec('agent-1', { lane: 'agent' }));
+    const agent2 = svc.withSession('ws1', 'c1', (s) => s.exec('agent-2', { lane: 'agent' }));
+    await sleep(20);
+    assert.deepEqual(startedAgents, ['agent-1'], 'the agent lane must run one command at a time');
+    // While agent-1 runs, the IDE still has both of its slots.
+    const ide = await Promise.all(['s1', 's2', 's3'].map((c) => svc.withSession('ws1', 'c1', (s) => s.exec(c))));
+    assert.deepEqual(ide.map((r) => r.stdout), ['s1', 's2', 's3']);
+    assert.equal(ideMax, 2, 'IDE execs did not get both slots next to the agent command');
+    gates.shift()();
+    assert.equal((await agent1).stdout, 'agent-1');
+    await sleep(20);
+    assert.deepEqual(startedAgents, ['agent-1', 'agent-2'], 'the queued agent exec did not take over the slot');
+    gates.shift()();
+    assert.equal((await agent2).stdout, 'agent-2');
+    svc.onModuleDestroy();
+  });
+
+  await check('T-543: closing the session releases waiters of both lanes', async () => {
+    const w = makeWorld();
+    const gates = [];
+    w.execImpl[0] = async () => { await new Promise((r) => gates.push(r)); return { code: 0, stdout: '', stderr: '', truncated: false }; };
+    const svc = w.svc();
+    const running = [
+      svc.withSession('ws1', 'c1', (s) => s.exec('a', { lane: 'agent' })),
+      svc.withSession('ws1', 'c1', (s) => s.exec('i1')),
+      svc.withSession('ws1', 'c1', (s) => s.exec('i2')),
+    ].map((p) => p.catch(() => 'settled'));
+    await sleep(20);
+    const waiting = [
+      svc.withSession('ws1', 'c1', (s) => s.exec('a2', { lane: 'agent' })),
+      svc.withSession('ws1', 'c1', (s) => s.exec('i3')),
+    ].map((p) => p.then(() => 'ran', (e) => (e && e.code) || 'error'));
+    await sleep(20);
+    svc.onModuleDestroy();
+    const outcomes = await Promise.all(waiting);
+    assert.ok(outcomes.every((o) => o !== 'ran'), `a waiter ran after close: ${outcomes}`);
+    for (const g of gates) g();
+    await Promise.all(running);
+  });
+
   await check('retryable op: disconnected -> second connect, result arrives', async () => {
     const w = makeWorld();
     w.stat[0] = async () => { throw new RemoteError('disconnected', 'gone'); };

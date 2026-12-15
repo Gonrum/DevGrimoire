@@ -4,6 +4,15 @@ import type { Readable, Writable } from 'node:stream';
 export const SSH_SESSION_IDLE_MS = 120_000;
 /** Concurrent `exec` channels per held session (stays below sshd's MaxSessions). */
 export const SSH_SESSION_MAX_EXEC = 2;
+/**
+ * Own exec slot(s) for IDE-agent commands (`ws_exec`, up to 600 s), so a long
+ * agent command never holds the IDE's slots for search and git status
+ * (T-543). With SFTP that makes at most 4 channels per connection.
+ */
+export const SSH_SESSION_MAX_AGENT_EXEC = 1;
+
+/** Which exec slots a call uses: `ide` (default, short IDE calls) or `agent`. */
+export type RemoteExecLane = 'ide' | 'agent';
 /** Absolute timeout for one SFTP single operation and one `exec`. */
 export const SSH_SESSION_OP_TIMEOUT_MS = 20_000;
 /** Default per-stream output cap of `exec` (stdout and stderr each). */
@@ -72,10 +81,13 @@ export interface RemoteExecOpts {
    * means bytes were omitted and the exit code is kept.
    */
   outputMode?: 'stop' | 'headTail';
+  /** Exec slots to use (default `ide`); see SSH_SESSION_MAX_AGENT_EXEC. */
+  lane?: RemoteExecLane;
 }
 
 /** What the driver receives: every option resolved, `signal` stays optional. */
-export type RemoteDriverExecOpts = Required<Omit<RemoteExecOpts, 'signal'>> & Pick<RemoteExecOpts, 'signal'>;
+// The lane is the sessions service's business; drivers never see it.
+export type RemoteDriverExecOpts = Required<Omit<RemoteExecOpts, 'signal' | 'lane'>> & Pick<RemoteExecOpts, 'signal'>;
 
 /** `timeout`: a usable `timeout SECS CMD` exists, so a long command can be bounded on the server. */
 export interface RemoteProbe { rg: boolean; git: boolean; timeout: boolean; base64: boolean; uid: number; gid: number }

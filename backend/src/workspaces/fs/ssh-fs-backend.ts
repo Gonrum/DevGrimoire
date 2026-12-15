@@ -703,6 +703,8 @@ export class SshFsBackend implements WorkspaceFsBackend {
           maxOutputBytes,
           terminateOnTimeout: true,
           outputMode: 'headTail',
+          // Own slot: a long agent command must not block IDE search/status (T-543).
+          lane: 'agent',
           ...(signal ? { signal } : {}),
         });
       });
