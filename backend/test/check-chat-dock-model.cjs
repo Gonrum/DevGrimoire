@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /*
  * ChatDock model (T-533, Task 1): dock sessions without project/customer,
- * per-message place, turnsOf, listMine, autoTitle, removePlaceTurns cascade.
+ * per-message place, turnsOf, listMine, autoTitle, removePlaceTurns cascade
+ * (dock and legacy sessions, title reset), updateTitle scope check.
  * Loads from dist/ (run `npm run build` first). No database: filters of the
  * fake model are evaluated with `sift`.
  */
@@ -55,6 +56,14 @@ function makeModel() {
       return chain;
     },
     findById: (id) => ({ exec: async () => store.find((d) => String(d._id) === String(id)) || null }),
+    findOneAndUpdate: (filter, update) => ({
+      exec: async () => {
+        const d = store.find((x) => String(x._id) === String(filter._id) && (!filter.userId || String(x.userId) === String(filter.userId)));
+        if (!d) return null;
+        Object.assign(d, update);
+        return d;
+      },
+    }),
     updateOne: (filter, update) => ({
       exec: async () => {
         const d = store.find(sift(filter));
@@ -170,6 +179,40 @@ const pb = { projectId: B, label: 'Beta' };
     assert.equal(model.store[1].messages.length, 2);
     assert.equal(model.store[2].messages.length, 1);
     await assert.rejects(() => svc.removePlaceTurns('project', 'bad'));
+  });
+
+  await check('removePlaceTurns also cleans legacy sessions continued from that place', async () => {
+    const { svc, model } = mk();
+    const P1 = oid();
+    model.store.push({ _id: oid(), title: 'legacy', userId: U, projectId: P1, messages: [msg('user', 'u0'), msg('assistant', 'a0'), msg('user', 'u1', pb), msg('assistant', 'a1')] });
+    model.store.push({ _id: oid(), title: 'cust', userId: U, customerId: oid(), messages: [msg('user', 'u', pa), msg('user', 'v', pb), msg('assistant', 'b')] });
+    assert.equal(await svc.removePlaceTurns('project', String(B)), 2);
+    assert.deepEqual(model.store[0].messages.map((m) => m.content), ['u0', 'a0']);
+    assert.equal(model.store[0].title, 'legacy', 'first question kept: title kept');
+    assert.deepEqual(model.store[1].messages.map((m) => m.content), ['u']);
+  });
+
+  await check('removePlaceTurns: removed first question -> default title instead of the derived one', async () => {
+    const { svc, model } = mk();
+    model.store.push({ _id: oid(), title: 'Frage aus Beta', userId: U, messages: [msg('user', 'u1', pb), msg('assistant', 'a1'), msg('user', 'u2', pa)] });
+    assert.equal(await svc.removePlaceTurns('project', String(B)), 1);
+    assert.deepEqual(model.store[0].messages.map((m) => m.content), ['u2']);
+    assert.match(model.store[0].title, /^Chat \d{2}\.\d{2}\.\d{4}/);
+  });
+
+  await check('updateTitle: same owner/scope check as findById (narrowed actor -> 403, nothing renamed)', async () => {
+    const { svc, model } = mk();
+    model.store.push({ _id: oid(), title: 'alt', userId: U, projectId: B, messages: [] });
+    const actor = { userId: U, username: 'u', role: 'admin', projectScopeMode: 'allowlist', allowedProjectIds: [String(A)], customerScopeMode: 'none' };
+    let err;
+    try { await RequestContext.run(actor, undefined, () => svc.updateTitle(String(model.store[0]._id), 'neu', U)); } catch (e) { err = e; }
+    assert.ok(err); assert.equal(statusOf(err), 403);
+    assert.equal(model.store[0].title, 'alt');
+    let notFound;
+    try { await svc.updateTitle(String(model.store[0]._id), 'neu', String(oid())); } catch (e) { notFound = e; }
+    assert.equal(statusOf(notFound), 404);
+    await svc.updateTitle(String(model.store[0]._id), ' neu ', U);
+    assert.equal(model.store[0].title, 'neu');
   });
 
   await check('cascade: project/customer deleted events, errors only logged', async () => {

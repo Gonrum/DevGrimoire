@@ -6,7 +6,8 @@
  * - dock sessions are read-only: no write tool offered, none executed, also
  *   through the browser path `tools/execute`
  * - a paused confirmation keeps the place it was created at
- * - GET sessions/:id hides turns asked at places the actor may not see
+ * - GET/PUT sessions/:id and persist hide turns asked at places the actor may
+ *   not see, in dock and legacy sessions; so does MCP chat_get
  * - uploads need a project place in dock sessions; attachments must belong
  *   to the place's project
  * - MCP chat_send / chat_get refuse dock sessions
@@ -77,6 +78,7 @@ function makeEnv(opts = {}) {
     autoTitle: async (id, content) => { titles.push(content); },
     listMine: async (userId, o) => { listMineCalls.push({ userId, o }); return []; },
     listSessions: async () => { throw new Error('listSessions must not be used with mine=1'); },
+    updateTitle: async (id, title) => { session.title = title; return session; },
   };
 
   const dispatched = [];
@@ -402,6 +404,56 @@ async function main() {
     assert.equal(out, env.session);
   });
 
+  /** A visible A turn followed by a hidden C turn (C is outside ACTOR's scope). */
+  const pushHiddenTurn = (env) => env.session.messages.push(
+    { role: 'user', content: 'qa', place: { projectId: new mongoose.Types.ObjectId(A), label: 'Alpha' }, timestamp: new Date() },
+    { role: 'assistant', content: 'aa', timestamp: new Date() },
+    { role: 'user', content: 'geheim', place: { projectId: new mongoose.Types.ObjectId(C), label: 'Gamma' }, timestamp: new Date() },
+    { role: 'assistant', content: 'geheime antwort', timestamp: new Date() },
+  );
+  const assertNoLeak = (out) => {
+    assert.deepEqual(out.messages.map((m) => m.content), ['qa', 'aa', PLACEHOLDER]);
+    const json = JSON.stringify(out);
+    assert.equal(json.includes('geheim'), false, json);
+    assert.equal(json.includes('Gamma'), false, json);
+  };
+
+  for (const kind of ['dock', 'legacy']) {
+    const mk = () => makeEnv(kind === 'legacy' ? { legacy: A } : {});
+    await check(`PUT sessions/:id (${kind}): hidden turns not returned`, async () => {
+      const env = mk();
+      pushHiddenTurn(env);
+      const out = await asActor(() => env.c.updateSession(String(env.session._id), { title: 'Neu' }, fakeReq()));
+      assertNoLeak(out);
+      assert.equal(out.title, 'Neu');
+    });
+    await check(`POST sessions/:id/persist (${kind}): hidden turns not returned`, async () => {
+      const env = mk();
+      pushHiddenTurn(env);
+      const out = await asActor(() => env.c.persistMessage(String(env.session._id), {
+        userContent: 'q2', assistantContent: 'a2', place: { projectId: A },
+      }, fakeReq()));
+      const json = JSON.stringify(out);
+      assert.equal(json.includes('geheim'), false, json);
+      assert.equal(json.includes('Gamma'), false, json);
+      assert.deepEqual(out.messages.map((m) => m.content), ['qa', 'aa', PLACEHOLDER, 'q2', 'a2']);
+    });
+  }
+
+  await check('GET sessions/:id: legacy session with a turn asked at a hidden place -> placeholder', async () => {
+    const env = makeEnv({ legacy: A });
+    pushHiddenTurn(env);
+    const out = await asActor(() => env.c.getSession(String(env.session._id), fakeReq()));
+    assertNoLeak(out);
+  });
+
+  await check('GET sessions/:id: IDE agent session returned unchanged', async () => {
+    const env = makeEnv({ ide: true });
+    env.session.messages.push({ role: 'user', content: 'x', timestamp: new Date() });
+    const out = await asActor(() => env.c.getSession(String(env.session._id), fakeReq()));
+    assert.equal(out, env.session);
+  });
+
   await check('GET sessions?mine=1 -> listMine of the user', async () => {
     const env = makeEnv();
     await asActor(() => env.c.listSessions(fakeReq(), undefined, undefined, undefined, undefined, '20', undefined, '1'));
@@ -503,6 +555,19 @@ async function main() {
     const invoke = mcpServer({ findById: async () => env.session });
     const res = await invoke('chat_get', { id: String(env.session._id) });
     assert.ok(!res.isError, JSON.stringify(res));
+  });
+
+  await check('MCP chat_get on a legacy session: turns at hidden places come back as placeholders', async () => {
+    const env = makeEnv({ legacy: A });
+    pushHiddenTurn(env);
+    const invoke = mcpServer({ findById: async () => env.session });
+    const res = await invoke('chat_get', { id: String(env.session._id) });
+    assert.ok(!res.isError, JSON.stringify(res));
+    const text = res.content[0].text;
+    assert.equal(text.includes('geheim'), false, text);
+    assert.equal(text.includes('Gamma'), false, text);
+    assert.ok(text.includes(PLACEHOLDER), text);
+    assert.ok(text.includes('"qa"'), text);
   });
 }
 

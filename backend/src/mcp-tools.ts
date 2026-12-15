@@ -69,7 +69,8 @@ import { ReleasesService } from './releases/releases.service';
 import { ChatService } from './chat/chat.service';
 import { ChatLlmService } from './chat/chat-llm.service';
 import { ChatContextService } from './chat/chat-context.service';
-import { isDockSession } from './chat/chat-place';
+import { isDockSession, redactHiddenTurns, visibleSessionTitle } from './chat/chat-place';
+import type { ChatMessage } from './chat/schemas/chat-session.schema';
 import { WebSearchService } from './web-search/services/web-search.service';
 import { StacksService } from './stacks/stacks.service';
 import { ReadabilityService } from './web-search/services/readability.service';
@@ -8322,14 +8323,19 @@ export function registerMcpTools(server: Server, services: McpServices): void {
         }
         case 'chat_get': {
           const session = await chatService.findById(requireString(a, 'id'), requireUserId());
-          // Its turns carry per-message places this tool would not filter.
+          // Dock sessions (a place per message) stay UI-only.
           if (isDockSession(session)) return errorResult(DOCK_SESSION_MCP_ERROR);
+          // A legacy session continued from another place may hold turns of
+          // places the caller may not see: those come back as placeholders.
+          const visibleMessages: ChatMessage[] = session.ideAgent === true
+            ? session.messages || []
+            : redactHiddenTurns(session.messages || []);
           result = {
             _id: session._id,
             projectId: session.projectId,
-            title: session.title,
+            title: visibleSessionTitle(session),
             archived: session.archived,
-            messages: (session.messages || []).map((m) => ({
+            messages: visibleMessages.map((m) => ({
               role: m.role,
               content: m.content,
               timestamp: m.timestamp,
@@ -8363,6 +8369,8 @@ export function registerMcpTools(server: Server, services: McpServices): void {
           const projectId = session.projectId.toString();
           const opts = await chatLlmService.getOptions();
 
+          // Placed turns in the history (asked from another place) are
+          // replayed place-aware: hidden ones are left out (chat-history-replay).
           const built = await chatContextService.build(projectId, content, session.messages, {
             topK: opts.topK,
             historyLimit: opts.historyLimit,

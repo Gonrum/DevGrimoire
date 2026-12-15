@@ -230,8 +230,17 @@ function placeDisplay(
   return t('chat.placeLabel', { label, page: key ? t(key) : place.page });
 }
 
-/** Text the backend shows instead of a turn from a place the user may not see. */
+/**
+ * Wire marker the backend sends instead of a turn from a place the user may
+ * not see; rendered as `chat.hiddenTurn`.
+ */
 const HIDDEN_TURN_TEXT = '[Inhalt aus einem Bereich ohne Zugriff]';
+
+/**
+ * Wire marker the backend sends as the title of a dock session whose first
+ * question the user may not see; rendered as `chat.hiddenTitle`.
+ */
+const HIDDEN_TITLE = 'Gespräch';
 
 /**
  * The visible messages, each user message with a place hint when its place
@@ -248,7 +257,10 @@ function placeLabelledMessages(
   return session.messages
     .filter((m) => m.role !== 'system')
     .map((message) => {
-      if (message.role !== 'user' || message.content === HIDDEN_TURN_TEXT) return { message };
+      if (message.role === 'user' && message.content === HIDDEN_TURN_TEXT) {
+        return { message: { ...message, content: t('chat.hiddenTurn') } };
+      }
+      if (message.role !== 'user') return { message };
       const text = placeDisplay(message.place, t) ?? (dock ? t('chat.placeNone') : '');
       if (text === previous) return { message };
       previous = text;
@@ -269,6 +281,10 @@ export default function ChatDock() {
   /** History list of the user's conversations; `null` while loading. */
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState<ChatMineSession[] | null>(null);
+  const historyShown = useMemo(
+    () => history?.map((s) => (s.title === HIDDEN_TITLE ? { ...s, title: t('chat.hiddenTitle') } : s)) ?? null,
+    [history, t],
+  );
   const [session, setSession] = useState<ChatSession | null>(null);
   const [draft, setDraft] = useState('');
   const [streaming, setStreaming] = useState<StreamingState | null>(null);
@@ -1303,7 +1319,7 @@ export default function ChatDock() {
             </div>
             {historyOpen && !streaming && (
               <ChatSessionList
-                sessions={history}
+                sessions={historyShown}
                 activeId={session?._id}
                 onOpen={(id) => { void openConversation(id); }}
                 onDelete={deleteConversation}

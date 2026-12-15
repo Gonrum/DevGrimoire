@@ -2065,6 +2065,8 @@
     "placeHint": "Ort, an dem die Frage gestellt wurde",
     "customer": "Kunde",
     "historyEmpty": "Noch keine Gespräche.",
+    "hiddenTurn": "Inhalt aus einem Bereich ohne Zugriff",
+    "hiddenTitle": "Gespräch",
     "untitled": "Ohne Titel",
     "deleteConfirm": "Löschen?"
   },

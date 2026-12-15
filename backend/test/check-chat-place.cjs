@@ -132,9 +132,19 @@ async function main() {
       { role: 'assistant', content: 'a1' },
     ]);
   });
-  await check('replay without opts: unchanged (no place line, nothing hidden)', () => {
+  const plainHistory = [u('u1'), a('a1'), u('u2'), a('a2')];
+  await check('replay of a history without places, no opts: unchanged (IDE agent, plain legacy)', () => {
+    const out = asActor(actorOnlyA, () => historyToLlmMessages(plainHistory, 10));
+    assert.deepEqual(out, [
+      { role: 'user', content: 'u1' }, { role: 'assistant', content: 'a1' },
+      { role: 'user', content: 'u2' }, { role: 'assistant', content: 'a2' },
+    ]);
+  });
+  await check('replay of a placed history without opts (legacy session asked from B): hidden turns left out', () => {
     const out = asActor(actorOnlyA, () => historyToLlmMessages(history, 10));
-    assert.deepEqual(out.map((m) => m.content), ['u1', 'a1', 'u2', 'a2']);
+    assert.deepEqual(out.map((m) => m.content), ['[Ort: Projekt „DevGrimoire“]\n\nu1', 'a1']);
+    assert.equal(JSON.stringify(out).includes('u2'), false);
+    assert.equal(JSON.stringify(out).includes('Geheim'), false);
   });
   await check('placeVisible: no place → true, no actor → true, outside scope → false', () => {
     assert.equal(asActor(actorOnlyA, () => placeVisible(undefined)), true);
@@ -181,9 +191,31 @@ async function main() {
   });
   await check('build without place (old callers, IDE agent): unchanged', async () => {
     const { svc } = makeService();
-    const r = await svc.build(A, 'frage', history, {});
+    const r = await svc.build(A, 'frage', plainHistory, {});
     assert.ok(!r.systemPrompt.includes('/open/'));
     assert.deepEqual(r.messages.slice(1).map((m) => m.content), ['u1', 'a1', 'u2', 'a2', 'frage']);
+  });
+  await check('build of a legacy turn without place over a history with a B turn: B left out for a narrowed actor', async () => {
+    const { svc } = makeService();
+    const r = await asActor(actorOnlyA, () => svc.build(A, 'frage', history, {}));
+    const contents = r.messages.slice(1).map((m) => m.content);
+    assert.deepEqual(contents, ['[Ort: Projekt „DevGrimoire“]\n\nu1', 'a1', 'frage']);
+  });
+  await check('no-place prompt: project_list named only when offered, no-tools wording without tools', async () => {
+    const { svc } = makeService();
+    const sys = async (o) => (await svc.build({}, 'frage', [], { place: {}, ...o })).systemPrompt;
+    const withList = await sys({ toolsEnabled: true, offeredTools: ['project_list', 'todo_list'] });
+    assert.ok(withList.includes('`project_list`'), withList);
+    const withoutList = await sys({ toolsEnabled: true, offeredTools: ['todo_list'] });
+    assert.ok(!withoutList.includes('project_list'), withoutList);
+    assert.ok(withoutList.includes('nutze Lese-Tools'), withoutList);
+    for (const o of [{ toolsEnabled: true, offeredTools: [] }, { toolsEnabled: false, offeredTools: ['project_list'] }]) {
+      const none = await sys(o);
+      assert.ok(none.includes('keine Tools zur Verfügung'), none);
+      assert.ok(!none.includes('project_list') && !none.includes('nutze Lese-Tools'), none);
+    }
+    const unknown = await sys({ toolsEnabled: true });
+    assert.ok(!unknown.includes('project_list'), 'without offeredTools no tool is named');
   });
 
   console.log(`\n${total - failures}/${total} checks passed`);

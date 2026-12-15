@@ -227,9 +227,11 @@ export class ChatService implements OnModuleInit {
   }
 
   /**
-   * Remove the turns asked from one project/customer out of the user's dock
-   * sessions (their content must not outlive the entity). Returns the number
-   * of changed sessions.
+   * Remove the turns asked from one project/customer out of every non-IDE
+   * session — dock sessions and legacy sessions continued from that place —
+   * (their content must not outlive the entity). When the session's first
+   * question goes, so does a title derived from it: the default title comes
+   * back. Returns the number of changed sessions.
    */
   async removePlaceTurns(kind: 'project' | 'customer', id: string): Promise<number> {
     assertSafeCascadeId(id, `${kind}Id`);
@@ -238,8 +240,6 @@ export class ChatService implements OnModuleInit {
     const sessions = await this.chatModel
       .find({
         [`messages.place.${field}`]: oid,
-        projectId: { $exists: false },
-        customerId: { $exists: false },
         ideAgent: { $ne: true },
       })
       .exec();
@@ -251,6 +251,8 @@ export class ChatService implements OnModuleInit {
         for (let i = turn.start; i <= turn.end; i++) drop.add(i);
       }
       if (drop.size === 0) continue;
+      const firstQuestion = session.messages.findIndex((m) => m.role === 'user');
+      if (firstQuestion >= 0 && drop.has(firstQuestion)) session.title = this.defaultTitle();
       session.messages = session.messages.filter((_, i) => !drop.has(i));
       await session.save();
       changed++;
@@ -330,6 +332,9 @@ export class ChatService implements OnModuleInit {
   async updateTitle(id: string, title: string, userId?: string): Promise<ChatSessionDocument> {
     const trimmed = title.trim();
     if (!trimmed) throw new BadRequestException('title cannot be empty');
+    // Same owner and scope check as reading the session: a key narrowed below
+    // the session's owner may not rename it either.
+    await this.findById(id, userId);
     const filter: Record<string, unknown> = { _id: id };
     if (userId) filter.userId = userId;
     const session = await this.chatModel
@@ -396,10 +401,10 @@ export class ChatService implements OnModuleInit {
     try {
       const changed = await this.removePlaceTurns(kind, id);
       if (changed > 0) {
-        this.logger.log(`Removed ${kind} ${id} turns from ${changed} dock session(s)`);
+        this.logger.log(`Removed ${kind} ${id} turns from ${changed} chat session(s)`);
       }
     } catch (err: unknown) {
-      this.logger.warn(`Dock turn cascade failed for ${kind} ${id}: ${errorMessage(err)}`);
+      this.logger.warn(`Place turn cascade failed for ${kind} ${id}: ${errorMessage(err)}`);
     }
   }
 

@@ -114,6 +114,12 @@ export class ChatContextService {
        * front of the user message, the link rule, and place-aware replay.
        */
       place?: ResolvedPlace;
+      /**
+       * Tools actually offered to the model this turn (after role, briefing,
+       * dock and IDE cuts; empty when none are offered). Only steers the
+       * wording of the no-place prompt; without it no tool is named there.
+       */
+      offeredTools?: readonly string[];
     } = {},
   ): Promise<ContextBuildResult> {
     const ownerObj = typeof owner === 'string' ? { projectId: owner } : owner;
@@ -235,6 +241,15 @@ Wenn der User dir signalisiert "GO" / "okay" / "erstelle Milestone": Rufe \`mile
 
     const linkRule = place ? LINK_RULE_BLOCK : '';
 
+    // Without an owner the prompt names only tools this turn really offers.
+    const offeredTools = options.offeredTools;
+    const toolsOffered = toolsEnabled && (offeredTools === undefined || offeredTools.length > 0);
+    const noOwnerToolHint = !toolsOffered
+      ? 'in dieser Sitzung stehen keine Tools zur Verfügung, antworte aus allgemeinem Wissen.'
+      : offeredTools?.includes('project_list')
+        ? 'nutze Lese-Tools mit projectId, Projektliste per Tool (`project_list`).'
+        : 'nutze Lese-Tools mit projectId.';
+
     const systemPrompt = hasOwner
       ? `${briefingBlock}${rolePromptBlock}Du bist ein technischer Assistent für ${projectId ? `das Softwareprojekt "${ownerName}"` : `den Kunden "${ownerName}"`}.
 Antworte präzise und auf Deutsch. Nutze den bereitgestellten ${projectId ? 'Projektkontext' : 'Kundenkontext'} als Quelle.
@@ -251,7 +266,7 @@ ${contextSection}${attachmentSection}${linkRule}`
 Antworte präzise und auf Deutsch. Wenn du eine Frage nicht sicher beantworten kannst, sag das klar statt zu raten.
 
 # Kontext
-Kein Projekt geöffnet; ${toolsEnabled ? 'nutze Lese-Tools mit projectId, Projektliste per Tool (`project_list`).' : 'in dieser Sitzung stehen keine Tools zur Verfügung, antworte aus allgemeinem Wissen.'}${attachmentSection}${linkRule}`;
+Kein Projekt geöffnet; ${noOwnerToolHint}${attachmentSection}${linkRule}`;
 
     // Tool-only turns (IDE agent) come back as a short summary of their calls.
     // With a place, history turns carry their own place line (or are left out

@@ -4438,7 +4438,6 @@ export interface ChatSession {
   updatedAt: string;
 }
 
-/** A session as listed without its messages (IDE agent history). */
 /** One entry of `chat.listMine()`. */
 export interface ChatMineSession {
   _id: string;
@@ -4449,6 +4448,7 @@ export interface ChatMineSession {
   lastPlaceLabel?: string;
 }
 
+/** A session as listed without its messages (IDE agent history). */
 export type ChatSessionSummary = Omit<ChatSession, 'messages'>;
 
 export interface ChatPreparedTool {

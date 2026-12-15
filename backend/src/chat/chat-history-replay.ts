@@ -70,14 +70,17 @@ export function summarizeToolCalls(calls: readonly { name?: string; arguments?: 
  * `withPlaces` (dock sessions): turns asked at a place the current actor may
  * not see are left out entirely (before `limit` applies), and user messages
  * carrying a place get its place line in front, so the model notices where
- * each question was asked.
+ * each question was asked. It is switched on by itself as soon as the history
+ * holds a placed user message (a legacy session continued from another
+ * place), so such turns never replay unfiltered; a history without places
+ * (IDE agent, plain legacy session) replays exactly as before.
  */
 export function historyToLlmMessages(
   history: readonly ChatMessage[],
   limit: number,
   opts: { withPlaces?: boolean } = {},
 ): LlmMessage[] {
-  const withPlaces = opts.withPlaces === true;
+  const withPlaces = opts.withPlaces === true || history.some((m) => m.role === 'user' && !!m.place);
   const visible = withPlaces ? visibleMessages(history) : history;
   const out: LlmMessage[] = [];
   for (const m of visible.slice(-limit)) {

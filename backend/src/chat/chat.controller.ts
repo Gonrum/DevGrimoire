@@ -54,7 +54,7 @@ import { ChatContextRef } from './schemas/chat-session.schema';
 import { ResumeChatToolDto } from './dto/resume-chat-tool.dto';
 import { ChatActivityService } from './chat-activity.service';
 import { AgentRolesService } from '../agent-roles/agent-roles.service';
-import { ChatAttachmentRef, ChatResponseMetrics, ChatToolCallRecord } from './schemas/chat-session.schema';
+import { ChatAttachmentRef, ChatResponseMetrics, ChatSessionDocument, ChatToolCallRecord } from './schemas/chat-session.schema';
 import { redactToolRecord } from './chat-redaction';
 import { MAX_TOOL_RESULT_CHARS } from './tool-result-limit';
 import { ChatActivityToolUse } from './schemas/chat-activity.schema';
@@ -717,11 +717,21 @@ export class ChatController {
     await this.assertEnabled();
     const userId = req.user?.userId;
     const session = await this.chatService.findById(id, userId);
-    if (!isDockSession(session)) return session;
-    // Turns asked at places the actor may not see (any more) are hidden.
+    return ChatController.visibleSession(session);
+  }
+
+  /**
+   * A session as the current actor may see it: every response that returns a
+   * session goes through here. Turns asked at places the actor may not see
+   * (any more) are hidden in every non-IDE session (dock sessions, and legacy
+   * sessions continued from another place); a hidden first question also
+   * hides the dock title derived from it. IDE agent sessions never carry a
+   * place and are returned unchanged.
+   */
+  private static visibleSession(session: ChatSessionDocument) {
+    if (session.ideAgent === true) return session;
     const messages = redactHiddenTurns(session.messages);
     if (messages === session.messages) return session;
-    // A hidden first question also hides the title derived from it.
     return { ...session.toObject(), title: visibleSessionTitle(session), messages };
   }
 
@@ -736,7 +746,7 @@ export class ChatController {
       throw new BadRequestException('title is required');
     }
     const userId = req.user?.userId;
-    return this.chatService.updateTitle(id, dto.title, userId);
+    return ChatController.visibleSession(await this.chatService.updateTitle(id, dto.title, userId));
   }
 
   @Delete('sessions/:id')
@@ -854,6 +864,8 @@ export class ChatController {
     const activeWorkspace = projectId && !turn.dock
       ? await this.resolveActiveWorkspace(boundWorkspaceId ?? dto.workspaceId, projectId)
       : null;
+    const allowlist = turn.dock ? dockReadOnlyAllowlist(opts.toolsAllowlist) : opts.toolsAllowlist;
+    const useTools = opts.toolsEnabled && allowlist.length > 0;
     const built = await this.context.build(ChatController.ownerOf(turn), dto.content, session.messages, {
       topK: opts.topK,
       historyLimit: opts.historyLimit,
@@ -862,9 +874,8 @@ export class ChatController {
       images,
       activeWorkspace,
       ...(turn.place ? { place: turn.place } : {}),
+      offeredTools: useTools ? allowlist : [],
     });
-    const allowlist = turn.dock ? dockReadOnlyAllowlist(opts.toolsAllowlist) : opts.toolsAllowlist;
-    const useTools = opts.toolsEnabled && allowlist.length > 0;
     return {
       projectId,
       customerId,
@@ -975,7 +986,7 @@ export class ChatController {
       userMessageLength: dto.userContent.length,
     });
 
-    return result;
+    return ChatController.visibleSession(result);
   }
 
   /**
@@ -1109,20 +1120,6 @@ export class ChatController {
     const agent: AgentTurn | undefined = agentWorkspaceId
       ? { workspaceId: agentWorkspaceId, mode: activeWorkspace?.agentMode === 'direct' ? 'direct' : 'confirm' }
       : undefined;
-    const built = await this.context.build(ChatController.ownerOf(turn), withCodeRefs(dto.content, codeRefs), historyWithoutCurrent, {
-      topK: opts.topK,
-      historyLimit: opts.historyLimit,
-      toolsEnabled: opts.toolsEnabled,
-      attachments: attachmentsForContext,
-      images: attachmentImages,
-      activeWorkspace,
-      agentRoleId: dto.agentRoleId,
-      briefingMode: dto.briefingMode,
-      // Attached code must not flow into the embedding query.
-      ragQuery: codeRefs.length > 0 ? (dto.content.trim() || codeRefs.map((r) => r.path).join(' ')) : undefined,
-      ...(turn.place ? { place: turn.place } : {}),
-    });
-
     // Agent-Rollen schneiden die globale Tool-Allowlist (T-264) — eine Rolle
     // kann nichts freischalten, was der globale Setting nicht ohnehin erlaubt.
     let effectiveAllowlist = dto.agentRoleId
@@ -1152,6 +1149,21 @@ export class ChatController {
         effectiveAllowlist = effectiveAllowlist.filter((name) => !isWorkspaceAgentTool(name));
       }
     }
+
+    const built = await this.context.build(ChatController.ownerOf(turn), withCodeRefs(dto.content, codeRefs), historyWithoutCurrent, {
+      topK: opts.topK,
+      historyLimit: opts.historyLimit,
+      toolsEnabled: opts.toolsEnabled,
+      attachments: attachmentsForContext,
+      images: attachmentImages,
+      activeWorkspace,
+      agentRoleId: dto.agentRoleId,
+      briefingMode: dto.briefingMode,
+      // Attached code must not flow into the embedding query.
+      ragQuery: codeRefs.length > 0 ? (dto.content.trim() || codeRefs.map((r) => r.path).join(' ')) : undefined,
+      ...(turn.place ? { place: turn.place } : {}),
+      offeredTools: opts.toolsEnabled && effectiveAllowlist.length > 0 ? effectiveAllowlist : [],
+    });
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');

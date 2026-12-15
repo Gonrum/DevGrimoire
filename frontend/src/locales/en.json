@@ -2065,6 +2065,8 @@
     "placeHint": "Place the question was asked at",
     "customer": "Customer",
     "historyEmpty": "No conversations yet.",
+    "hiddenTurn": "Content from an area you cannot access",
+    "hiddenTitle": "Conversation",
     "untitled": "Untitled",
     "deleteConfirm": "Delete?"
   },
