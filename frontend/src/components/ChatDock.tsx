@@ -24,7 +24,7 @@ import Markdown from './Markdown';
 import Button from './ui/Button';
 import { ChatSessionList } from './chat/ChatSessionList';
 import { placeFromLocation, type ChatPlaceInput } from '../lib/chat-place';
-import { isLinkable } from '../lib/entity-links';
+import { parseOpenLink } from '../lib/entity-links';
 
 /** The user's last dock conversation (one per user, not per project). */
 const LAST_DOCK_SESSION_KEY = 'chat.lastDockSession';
@@ -329,6 +329,11 @@ export default function ChatDock() {
    * place from the location again at the moment they happen (never from
    * state), so a message is always asked where the user stands.
    */
+  /* Latest location for async loops that outlive the render they started in. */
+  const locationRef = useRef(location);
+  useEffect(() => {
+    locationRef.current = location;
+  }, [location]);
   const currentPlace = useMemo(
     () => placeFromLocation(location.pathname, location.search),
     [location.pathname, location.search],
@@ -350,18 +355,31 @@ export default function ChatDock() {
   );
   const currentPlaceText = placeDisplay(labelledPlace(currentPlace), t);
   const attachAllowed = !!currentPlace.projectId;
-  /* Briefing ends in a project milestone: it needs a project place. */
-  const briefingAllowed = !!currentPlace.projectId;
+  /*
+   * Briefing ends in a project milestone, a write tool. Dock sessions are
+   * read-only, so briefing exists only in legacy project sessions.
+   */
+  const briefingAllowed = !!session?.projectId && session.ideAgent !== true;
   const briefingActive = briefingMode && briefingAllowed;
 
   /** Resolves while a dock session is being created on first use. */
   const creatingSessionRef = useRef<Promise<string> | null>(null);
+  /*
+   * Id of the open session, set as soon as a created one resolves: a second
+   * caller before the re-render must not create another session.
+   */
+  const sessionIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    sessionIdRef.current = session?._id ?? null;
+  }, [session?._id]);
 
   /** The open session's id; creates a dock session (no owner) when there is none. */
   const ensureSession = useCallback(async (): Promise<string> => {
     if (session) return session._id;
+    if (sessionIdRef.current) return sessionIdRef.current;
     if (!creatingSessionRef.current) {
       creatingSessionRef.current = api.chat.createSession().then((created) => {
+        sessionIdRef.current = created._id;
         setSession(created);
         return created._id;
       });
@@ -398,6 +416,9 @@ export default function ChatDock() {
       }
       const list = Array.from(files);
       for (const file of list) {
+        // The user may navigate during a batch: stop once the place changed.
+        const now = placeFromLocation(locationRef.current.pathname, locationRef.current.search);
+        if (now.projectId !== place.projectId || now.customerId !== place.customerId) break;
         const tempId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         const objectUrl = isImageFile(file) ? URL.createObjectURL(file) : undefined;
         if (file.size > CHAT_ATTACHMENT_MAX_BYTES) {
@@ -1056,7 +1077,9 @@ export default function ChatDock() {
     // hat: danach ist `attachmentId` ein `string`, kein `string | undefined`.
     const readyAttachments = pendingAttachments.filter(
       (p): p is PendingAttachment & { attachmentId: string } =>
-        p.status === 'ready' && typeof p.attachmentId === 'string' && p.attachmentId.length > 0,
+        p.status === 'ready' && typeof p.attachmentId === 'string' && p.attachmentId.length > 0
+        // Only files uploaded at this message's project (the backend refuses others).
+        && p.projectId === place.projectId,
     );
     const attachmentIds = readyAttachments.map((p) => p.attachmentId);
     const attachmentRefsForUi: ChatAttachmentRef[] | undefined = readyAttachments.length > 0
@@ -1103,7 +1126,7 @@ export default function ChatDock() {
     const useBrowserMode = userLlm?.mode === 'browser';
     const fallbackAllowed = !!userLlm?.fallbackEnabled;
     const outgoingAttachmentIds = attachmentIds.length > 0 ? attachmentIds : undefined;
-    const activeBriefing = briefingMode && !!place.projectId;
+    const activeBriefing = briefingActive;
 
     try {
       if (useBrowserMode && userLlm) {
@@ -1134,7 +1157,7 @@ export default function ChatDock() {
     } finally {
       if (abortRef.current === abort) abortRef.current = null;
     }
-  }, [draft, streaming, location.pathname, location.search, ensureSession, clearPendingAttachments, labelledPlace, userLlm, runBrowserStream, runServerStream, pendingAttachments, briefingMode, t]);
+  }, [draft, streaming, location.pathname, location.search, ensureSession, clearPendingAttachments, labelledPlace, userLlm, runBrowserStream, runServerStream, pendingAttachments, briefingActive, t]);
 
   const stopStream = useCallback(() => {
     abortRef.current?.abort();
@@ -1508,22 +1531,21 @@ export default function ChatDock() {
                   rows={2}
                   className="flex-1 bg-gray-800 border border-gray-700 text-gray-200 rounded-sm px-3 py-2 text-sm resize-none focus:outline-hidden focus:ring-1 focus:ring-violet-500 disabled:opacity-50"
                 />
+                {briefingAllowed && (
                 <button
                   type="button"
                   onClick={() => setBriefingMode((v) => !v)}
-                  disabled={!briefingAllowed}
                   className={`shrink-0 w-9 h-9 flex items-center justify-center rounded border transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
                     briefingActive
                       ? 'bg-violet-900/40 border-violet-700 text-violet-300'
                       : 'bg-gray-800 border-gray-700 text-gray-400 hover:bg-gray-700 hover:text-gray-200'
                   }`}
                   aria-label={t('chat.briefingMode.toggle')}
-                  title={!briefingAllowed
-                    ? t('chat.briefingMode.needsProject')
-                    : briefingActive ? t('chat.briefingMode.tooltipOn') : t('chat.briefingMode.tooltipOff')}
+                  title={briefingActive ? t('chat.briefingMode.tooltipOn') : t('chat.briefingMode.tooltipOff')}
                 >
                   <Sparkles className="w-4 h-4" />
                 </button>
+                )}
                 {streaming ? (
                   <Button variant="danger" size="md" onClick={stopStream}>
                     {t('chat.stop')}
@@ -1793,26 +1815,29 @@ function ToolCallRow({
   );
 }
 
-const HEX24 = /^[0-9a-f]{24}$/i;
-
 function ContextRefs({ refs, linked = false }: { refs: ChatContextRef[]; linked?: boolean }) {
+  const { t } = useTranslation();
   return (
     <ul className="mt-1.5 space-y-0.5 text-xs text-gray-500">
-      {refs.map((r, i) => (
+      {refs.map((r, i) => {
+        const href = `/open/${r.entity}/${r.entityId}`;
+        const title = r.title || t('chat.untitled');
+        return (
         <li key={i} className="truncate">
           <span className="text-gray-600">[{r.entity}]</span>{' '}
-          {linked && isLinkable(r.entity) && HEX24.test(r.entityId) ? (
-            <Link to={`/open/${r.entity}/${r.entityId}`} className="text-cyan-400 hover:underline">
-              {r.title || '(ohne Titel)'}
+          {linked && parseOpenLink(href) ? (
+            <Link to={href} className="text-cyan-400 hover:underline">
+              {title}
             </Link>
           ) : (
-            <span className="text-gray-400">{r.title || '(ohne Titel)'}</span>
+            <span className="text-gray-400">{title}</span>
           )}
           {typeof r.score === 'number' && (
             <span className="text-gray-700"> · {Math.round(r.score * 100)}%</span>
           )}
         </li>
-      ))}
+        );
+      })}
     </ul>
   );
 }

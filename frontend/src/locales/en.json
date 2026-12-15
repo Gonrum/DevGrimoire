@@ -2034,8 +2034,7 @@
       "toggle": "Toggle briefing mode",
       "tooltipOff": "Start briefing mode — agent will ask for requirements",
       "tooltipOn": "Briefing mode active (click to exit)",
-      "banner": "Briefing mode active — describe your feature idea; the agent will ask clarifying questions and can create a milestone.",
-      "needsProject": "Briefing needs a project — open a project to use briefing mode."
+      "banner": "Briefing mode active — describe your feature idea; the agent will ask clarifying questions and can create a milestone."
     },
     "toolConfirm": {
       "title": "Confirm action",

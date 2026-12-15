@@ -2034,8 +2034,7 @@
       "toggle": "Briefing-Modus umschalten",
       "tooltipOff": "Briefing-Modus starten — Agent fragt nach Anforderungen",
       "tooltipOn": "Briefing-Modus aktiv (klicken zum Beenden)",
-      "banner": "Briefing-Modus aktiv — beschreibe deine Feature-Idee, der Agent stellt Klärungsfragen und kann am Ende einen Milestone anlegen.",
-      "needsProject": "Briefing braucht ein Projekt — öffne ein Projekt, um den Briefing-Modus zu nutzen."
+      "banner": "Briefing-Modus aktiv — beschreibe deine Feature-Idee, der Agent stellt Klärungsfragen und kann am Ende einen Milestone anlegen."
     },
     "toolConfirm": {
       "title": "Aktion bestätigen",
