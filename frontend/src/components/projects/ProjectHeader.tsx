@@ -6,9 +6,11 @@ import Badge from '../ui/Badge';
 interface Props {
   project: Project;
   id: string;
+  /** Description line only on the overview tab; other tabs stay focused. */
+  showDescription?: boolean;
 }
 
-export default function ProjectHeader({ project, id }: Props) {
+export default function ProjectHeader({ project, id, showDescription = true }: Props) {
   const { t } = useTranslation();
   return (
     <div className="mb-6">
@@ -27,7 +29,7 @@ export default function ProjectHeader({ project, id }: Props) {
           {t('nav.settings')}
         </Link>
       </div>
-      {project.description && (
+      {showDescription && project.description && (
         <p className="mt-1 text-sm text-gray-500 truncate" title={project.description}>{project.description}</p>
       )}
     </div>

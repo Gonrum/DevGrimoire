@@ -22,6 +22,49 @@ export function splitMore<T extends { key: string }>(
   return { main, more };
 }
 
+/** Minimal shape the dynamic "more" decision needs from a sidebar item. */
+export interface MoreCandidate {
+  key: string;
+  /** `undefined` = no counter or not loaded yet; such items never move. */
+  count?: number;
+  /** Core tabs that must stay in their group even when empty. */
+  pinned?: boolean;
+}
+
+/**
+ * Static more-keys plus every item whose count is known and exactly 0.
+ * Items without a count (no counter, or still loading) stay where they are,
+ * so the sidebar does not jump while data arrives.
+ */
+export function effectiveMoreKeys(
+  items: readonly MoreCandidate[],
+  staticMoreKeys: readonly string[],
+): string[] {
+  const keys = [...staticMoreKeys];
+  for (const item of items) {
+    if (item.count === 0 && !item.pinned && !keys.includes(item.key)) keys.push(item.key);
+  }
+  return keys;
+}
+
+/**
+ * Splits grouped items into the groups that still have main items (empty
+ * groups are dropped, so no orphan heading) and the flat "more" list.
+ */
+export function splitGroups<T extends { key: string }>(
+  groups: readonly { label: string; items: T[] }[],
+  moreKeys: readonly string[],
+): { groups: { label: string; items: T[] }[]; more: T[] } {
+  const out: { label: string; items: T[] }[] = [];
+  const more: T[] = [];
+  for (const group of groups) {
+    const split = splitMore(group.items, moreKeys);
+    if (split.main.length > 0) out.push({ label: group.label, items: split.main });
+    more.push(...split.more);
+  }
+  return { groups: out, more };
+}
+
 /**
  * The section is forced open when the active tab lives in it (deep link) or
  * while searching, so navigation never hides behind a collapsed toggle.

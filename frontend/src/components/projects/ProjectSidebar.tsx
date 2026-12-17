@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PanelLeftClose, PanelLeftOpen, ChevronDown, ChevronRight, Search } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { splitMore, moreOpen, showCount } from '../../lib/project-detail-view';
+import { effectiveMoreKeys, splitGroups, moreOpen, showCount } from '../../lib/project-detail-view';
 import { parseJsonText } from '../../api/http-boundary';
 import { isRecord } from '../../lib/narrow';
 
@@ -42,7 +42,10 @@ function readGroups(key: string): Record<string, boolean> {
 export interface SidebarItem<K extends string> {
   key: K;
   label: string;
+  /** `undefined` = no counter / not loaded yet; a known 0 moves the item under "more". */
   count?: number;
+  /** Never move this item under "more", even when its count is 0. */
+  pinned?: boolean;
 }
 
 export interface SidebarGroup<K extends string> {
@@ -55,7 +58,7 @@ interface Props<K extends string> {
   activeTab: K;
   onSelect: (tab: K) => void;
   icons: Record<K, LucideIcon>;
-  /** Keys rendered under the collapsible "more" section. */
+  /** Keys always rendered under the collapsible "more" section; empty items (count 0) join them. */
   moreKeys: readonly string[];
   /** localStorage prefix, so project and customer pages keep separate state. */
   storageKey: string;
@@ -108,8 +111,10 @@ export default function ProjectSidebar<K extends string>({
 
   const filterItems = (items: SidebarItem<K>[]) =>
     searching ? items.filter((it) => it.label.toLowerCase().includes(q)) : items;
-  const moreItems = filterItems(groups.flatMap((g) => splitMore(g.items, moreKeys).more));
-  const showMore = moreOpen(moreStored, activeTab, searching, moreKeys);
+  const effectiveMore = effectiveMoreKeys(groups.flatMap((g) => g.items), moreKeys);
+  const split = splitGroups(groups, effectiveMore);
+  const moreItems = filterItems(split.more);
+  const showMore = moreOpen(moreStored, activeTab, searching, effectiveMore);
 
   const renderList = (items: SidebarItem<K>[]) => (
     <ul className="space-y-0.5">
@@ -185,8 +190,8 @@ export default function ProjectSidebar<K extends string>({
       )}
 
       <div className="space-y-4">
-        {groups.map((group, gi) => {
-          const items = filterItems(splitMore(group.items, moreKeys).main);
+        {split.groups.map((group, gi) => {
+          const items = filterItems(group.items);
           if (items.length === 0) return null;
           const groupCollapsed = !searching && !collapsed && groupState[group.label];
 

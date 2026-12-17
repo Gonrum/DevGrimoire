@@ -86,9 +86,11 @@ export default function ProjectDetail() {
   const [research, setResearch] = useState<ResearchEntry[]>([]);
   const [environments, setEnvironments] = useState<Environment[]>([]);
   const [secrets, setSecrets] = useState<SecretListItem[]>([]);
-  const [httpRequestCount, setHttpRequestCount] = useState(0);
-  const [sshCount, setSshCount] = useState(0);
-  const [workflowCount, setWorkflowCount] = useState(0);
+  // Side-loaded counts start `undefined` (= unknown): an unknown count never
+  // moves its sidebar entry under "more", so the sidebar does not jump.
+  const [httpRequestCount, setHttpRequestCount] = useState<number | undefined>(undefined);
+  const [sshCount, setSshCount] = useState<number | undefined>(undefined);
+  const [workflowCount, setWorkflowCount] = useState<number | undefined>(undefined);
   const [schemas, setSchemas] = useState<SchemaObject[]>([]);
   const [dependencies, setDependencies] = useState<Dependency[]>([]);
   const [features, setFeatures] = useState<Feature[]>([]);
@@ -101,7 +103,7 @@ export default function ProjectDetail() {
   const [snippets, setSnippets] = useState<Snippet[]>([]);
   const [commitCount, setCommitCount] = useState(0);
   const [storageEnabled, setStorageEnabled] = useState(false);
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [attachments, setAttachments] = useState<Attachment[] | null>(null);
   const [releases, setReleases] = useState<Release[]>([]);
   const [workspaceCount, setWorkspaceCount] = useState(0);
   const [logStats, setLogStats] = useState<LogStats | null>(null);
@@ -317,8 +319,8 @@ export default function ProjectDetail() {
       label: t('sidebar.core'),
       items: [
         { key: 'overview', label: t('projectDetail.tab.overview') },
-        { key: 'todos', label: t('projectDetail.tab.todos'), count: todos.filter((t) => t.status !== 'done' && !t.archived).length },
-        { key: 'milestones', label: t('projectDetail.tab.milestones'), count: milestones.filter((m) => m.status !== 'done' && !m.archived).length },
+        { key: 'todos', label: t('projectDetail.tab.todos'), pinned: true, count: todos.filter((t) => t.status !== 'done' && !t.archived).length },
+        { key: 'milestones', label: t('projectDetail.tab.milestones'), pinned: true, count: milestones.filter((m) => m.status !== 'done' && !m.archived).length },
         { key: 'sessions', label: t('projectDetail.tab.sessions'), count: sessions.length },
         { key: 'activity', label: t('projectDetail.tab.activity'), count: activities.length },
       ],
@@ -332,15 +334,15 @@ export default function ProjectDetail() {
         { key: 'docs-health', label: t('projectDetail.tab.docsHealth'), count: openDocProposalsCount },
         { key: 'research', label: t('projectDetail.tab.research'), count: research.length },
         { key: 'snippets', label: t('projectDetail.tab.snippets'), count: snippets.length },
-        ...(storageEnabled ? [{ key: 'files' as Tab, label: t('projectDetail.tab.files'), count: attachments.length }] : []),
+        ...(storageEnabled ? [{ key: 'files' as Tab, label: t('projectDetail.tab.files'), count: attachments?.length }] : []),
       ],
     },
     {
       label: t('sidebar.catalog'),
       items: [
         { key: 'features', label: t('projectDetail.tab.features'), count: features.length },
-        { key: 'graph', label: t('projectDetail.tab.graph'), count: 0 },
-        { key: 'oracle', label: t('projectDetail.tab.oracle'), count: openOracleCount },
+        { key: 'graph', label: t('projectDetail.tab.graph') },
+        { key: 'oracle', label: t('projectDetail.tab.oracle'), pinned: true, count: openOracleCount },
         { key: 'schemas', label: t('projectDetail.tab.schemas'), count: schemas.length },
         { key: 'dependencies', label: t('projectDetail.tab.dependencies'), count: dependencies.length },
         { key: 'releases', label: t('projectDetail.tab.releases'), count: releases.length },
@@ -361,7 +363,7 @@ export default function ProjectDetail() {
         { key: 'commits', label: t('projectDetail.tab.commits'), count: commitCount },
         { key: 'logs', label: t('projectDetail.tab.logs'), count: logStats?.total || 0 },
         // T-337: admin-only "who can access this" view.
-        ...(isAdmin ? [{ key: 'access' as Tab, label: t('projectDetail.tab.access'), count: 0 }] : []),
+        ...(isAdmin ? [{ key: 'access' as Tab, label: t('projectDetail.tab.access') }] : []),
       ],
     },
   ];
@@ -405,7 +407,7 @@ export default function ProjectDetail() {
 
   return (
     <div>
-      <ProjectHeader project={project} id={id!} />
+      <ProjectHeader project={project} id={id!} showDescription={tab === 'overview'} />
 
       {/* Mobile: Sidebar toggle */}
       <button

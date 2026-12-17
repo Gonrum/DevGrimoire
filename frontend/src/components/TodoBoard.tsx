@@ -1,4 +1,4 @@
-import { useState, useMemo, useRef, useEffect } from 'react';
+import { useState, useMemo, useRef, useEffect, useId } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Todo, Milestone, QuestionsByTodoSummary, api } from '../api/client';
@@ -441,6 +441,8 @@ export default function TodoBoard({ todos, milestones, projectId, customerId, on
   const [sortDir, setSortDir] = useState<SortDir>('asc');
   const [showArchived, setShowArchived] = useState(false);
   const [confirmArchiveAll, setConfirmArchiveAll] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const filterPanelId = useId();
   const [dragTodoId, setDragTodoId] = useState<string | null>(null);
   const [dragOverCol, setDragOverCol] = useState<string | null>(null);
   const [fetchedQuestionMap, setQuestionMap] = useState<Record<string, QuestionsByTodoSummary>>({});
@@ -519,6 +521,9 @@ export default function TodoBoard({ todos, milestones, projectId, customerId, on
   }, [todos, now, showArchived, searchQuery, filterStatus, filterPriority, filterMilestone, filterTag, sortKey, sortDir]);
 
   const hasFilters = !!(searchQuery.trim() || filterStatus || filterPriority || filterMilestone || filterTag);
+  // Search is visible in the toolbar itself, so only the filters hidden in the panel count here.
+  const activeFilterCount = [filterStatus, filterPriority, filterMilestone, filterTag].filter(Boolean).length
+    + (showArchived ? 1 : 0);
 
   const clearFilters = () => {
     setSearchQuery('');
@@ -544,7 +549,7 @@ export default function TodoBoard({ todos, milestones, projectId, customerId, on
   return (
     <div>
       <TabToolbar
-        className="mb-4"
+        className={filtersOpen ? 'mb-2' : 'mb-4'}
         primaryAction={(
           <ButtonLink to={`${basePath}/todos/new`} variant="primary" size="sm">
             {t('todos.newTask')}
@@ -556,8 +561,33 @@ export default function TodoBoard({ todos, milestones, projectId, customerId, on
             placeholder={t('todos.searchPlaceholder')} aria-label={t('todos.searchPlaceholder')}
             className="w-full bg-gray-800 border border-gray-700 rounded-sm px-2 py-1 text-xs text-gray-200 placeholder-gray-600 focus:outline-hidden focus:border-violet-500" />
         )}
-        filters={(
+        viewToggle={(
           <>
+            <div className="flex bg-gray-800 rounded-lg p-0.5">
+              <button type="button" onClick={() => setViewMode('kanban')}
+                className={`text-xs px-3 py-1 rounded-md transition-colors ${viewMode === 'kanban' ? 'bg-gray-700 text-gray-200' : 'text-gray-500 hover:text-gray-300'}`}>
+                {t('todos.kanban')}
+              </button>
+              <button type="button" onClick={() => setViewMode('list')}
+                className={`text-xs px-3 py-1 rounded-md transition-colors ${viewMode === 'list' ? 'bg-gray-700 text-gray-200' : 'text-gray-500 hover:text-gray-300'}`}>
+                {t('todos.list')}
+              </button>
+            </div>
+            {/* Accent styling whenever a filter is active, so a collapsed panel never hides that the board is filtered. */}
+            <Button type="button" size="sm" variant={activeFilterCount > 0 ? 'accent' : filtersOpen ? 'neutral' : 'secondary'}
+              onClick={() => setFiltersOpen((open) => !open)}
+              aria-expanded={filtersOpen} aria-controls={filterPanelId}>
+              {activeFilterCount > 0 ? t('todos.filterToggleCount', { count: activeFilterCount }) : t('todos.filterToggle')}
+              <span aria-hidden="true" className="ml-1">{filtersOpen ? '▴' : '▾'}</span>
+            </Button>
+          </>
+        )}
+      />
+
+      {filtersOpen && (
+        <div id={filterPanelId}
+          className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-gray-800 bg-gray-900/50 p-3">
+          <div className="flex flex-wrap items-center gap-2">
             <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)} aria-label="Status filtern" className={selectClass}>
               <option value="">{t('todos.allStatus')}</option>
               {COLUMNS.map((c) => <option key={c.key} value={c.key}>{c.label()}</option>)}
@@ -587,21 +617,10 @@ export default function TodoBoard({ todos, milestones, projectId, customerId, on
                 {t('todos.resetFilters')}
               </button>
             )}
-          </>
-        )}
-        viewToggle={(
-          <>
-            <div className="flex bg-gray-800 rounded-lg p-0.5">
-              <button type="button" onClick={() => setViewMode('kanban')}
-                className={`text-xs px-3 py-1 rounded-md transition-colors ${viewMode === 'kanban' ? 'bg-gray-700 text-gray-200' : 'text-gray-500 hover:text-gray-300'}`}>
-                {t('todos.kanban')}
-              </button>
-              <button type="button" onClick={() => setViewMode('list')}
-                className={`text-xs px-3 py-1 rounded-md transition-colors ${viewMode === 'list' ? 'bg-gray-700 text-gray-200' : 'text-gray-500 hover:text-gray-300'}`}>
-                {t('todos.list')}
-              </button>
-            </div>
-            <select value={sortKey} onChange={(e) => setSortKey(optionOr(e.target.value, SORT_KEYS, sortKey))} aria-label="Sortierung" className={selectClass}>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-gray-500">{t('todos.sortLabel')}</span>
+            <select value={sortKey} onChange={(e) => setSortKey(optionOr(e.target.value, SORT_KEYS, sortKey))} aria-label={t('todos.sortLabel')} className={selectClass}>
               <option value="updated">{t('todos.sortUpdated')}</option>
               <option value="created">{t('todos.sortCreated')}</option>
               <option value="priority">{t('todos.sortPriority')}</option>
@@ -609,29 +628,30 @@ export default function TodoBoard({ todos, milestones, projectId, customerId, on
             </select>
             <button type="button" onClick={() => setSortDir((d) => d === 'asc' ? 'desc' : 'asc')}
               className="text-xs px-2 py-1 bg-gray-800 border border-gray-700 rounded-sm text-gray-400 hover:text-gray-200 transition-colors"
-              title={sortDir === 'asc' ? t('todos.ascending') : t('todos.descending')}>
+              title={sortDir === 'asc' ? t('todos.ascending') : t('todos.descending')}
+              aria-label={sortDir === 'asc' ? t('todos.ascending') : t('todos.descending')}>
               {sortDir === 'asc' ? '↑' : '↓'}
             </button>
-          </>
-        )}
-        secondaryActions={(
-          <>
-            {archivableDone.length > 0 && (
-              <button type="button" onBlur={() => setConfirmArchiveAll(false)} onClick={() => { void archiveAllDone(); }}
-                className={`text-xs px-2 py-1 rounded-sm transition-colors ${confirmArchiveAll ? 'bg-yellow-900/60 text-yellow-300' : 'text-gray-600 hover:text-gray-400'}`}>
-                {confirmArchiveAll ? t('todos.archiveConfirm', { count: archivableDone.length }) : t('todos.archiveCompleted', { count: archivableDone.length })}
-              </button>
-            )}
-            {archivedCount > 0 && (
-              <button type="button" onClick={() => setShowArchived(!showArchived)}
-                className={`text-xs px-2 py-1 rounded-sm transition-colors ${showArchived ? 'bg-gray-700 text-gray-300' : 'text-gray-600 hover:text-gray-400'}`}>
-                {showArchived ? t('todos.hideArchive', { count: archivedCount }) : t('todos.showArchive', { count: archivedCount })}
-              </button>
-            )}
-          </>
-        )}
-      />
-
+          </div>
+          {(archivableDone.length > 0 || archivedCount > 0 || showArchived) && (
+            <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+              <span className="text-xs text-gray-500">{t('todos.archiveSection')}</span>
+              {archivableDone.length > 0 && (
+                <button type="button" onBlur={() => setConfirmArchiveAll(false)} onClick={() => { void archiveAllDone(); }}
+                  className={`text-xs px-2 py-1 rounded-sm transition-colors ${confirmArchiveAll ? 'bg-yellow-900/60 text-yellow-300' : 'text-gray-500 hover:text-gray-300'}`}>
+                  {confirmArchiveAll ? t('todos.archiveConfirm', { count: archivableDone.length }) : t('todos.archiveCompleted', { count: archivableDone.length })}
+                </button>
+              )}
+              {(archivedCount > 0 || showArchived) && (
+                <button type="button" onClick={() => setShowArchived(!showArchived)}
+                  className={`text-xs px-2 py-1 rounded-sm transition-colors ${showArchived ? 'bg-gray-700 text-gray-300' : 'text-gray-500 hover:text-gray-300'}`}>
+                  {showArchived ? t('todos.hideArchive', { count: archivedCount }) : t('todos.showArchive', { count: archivedCount })}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {hasFilters && (
         <p className="text-xs text-gray-600 mb-3">{t('todos.filtered', { shown: filtered.length, total: todos.length })}</p>

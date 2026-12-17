@@ -17,6 +17,8 @@ export interface NavItem {
   key: Tab;
   label: string;
   count?: number;
+  /** Keep in its group even when empty (see `effectiveMoreKeys`). */
+  pinned?: boolean;
 }
 
 export interface NavGroup {

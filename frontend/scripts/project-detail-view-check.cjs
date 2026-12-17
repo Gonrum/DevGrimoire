@@ -20,7 +20,7 @@ try {
   console.error(err.stdout ? err.stdout.toString() : err.message);
   process.exit(1);
 }
-const { PROJECT_MORE_TABS, CUSTOMER_MORE_TABS, splitMore, moreOpen, showCount, pickOpenTodos } = require(path.join(outDir, 'project-detail-view.js'));
+const { PROJECT_MORE_TABS, CUSTOMER_MORE_TABS, splitMore, moreOpen, showCount, pickOpenTodos, effectiveMoreKeys, splitGroups } = require(path.join(outDir, 'project-detail-view.js'));
 
 let failures = 0;
 function check(label, fn) {
@@ -50,6 +50,45 @@ check('moreOpen: stored, active inside, or searching', () => {
   // customer keys differ: `workflows` is a main tab there
   assert.equal(moreOpen(false, 'workflows', false, CUSTOMER_MORE_TABS), false);
   assert.equal(moreOpen(false, 'automation', false, CUSTOMER_MORE_TABS), true);
+});
+
+check('effectiveMoreKeys: known zero moves, unknown stays, static stays, pinned stays', () => {
+  const keys = effectiveMoreKeys([
+    { key: 'knowledge', count: 0 },
+    { key: 'graph' },
+    { key: 'ssh', count: undefined },
+    { key: 'logs', count: 5 },
+    { key: 'todos', count: 0, pinned: true },
+    { key: 'snippets', count: 2 },
+  ], PROJECT_MORE_TABS);
+  assert.ok(keys.includes('knowledge'));
+  assert.ok(!keys.includes('graph'));
+  assert.ok(!keys.includes('todos'));
+  assert.ok(!keys.includes('snippets'));
+  // static keys stay under "more" even with content (or unknown count)
+  assert.ok(keys.includes('logs'));
+  assert.ok(keys.includes('ssh'));
+  // no duplicates when a static key is also empty
+  assert.equal(effectiveMoreKeys([{ key: 'logs', count: 0 }], ['logs']).length, 1);
+});
+
+check('moreOpen uses the effective set: active empty tab forces "more" open', () => {
+  const keys = effectiveMoreKeys([{ key: 'knowledge', count: 0 }], PROJECT_MORE_TABS);
+  assert.equal(moreOpen(false, 'knowledge', false, keys), true);
+  assert.equal(moreOpen(false, 'knowledge', false, PROJECT_MORE_TABS), false);
+});
+
+check('splitGroups drops groups without main items and keeps order', () => {
+  const groups = [
+    { label: 'core', items: [{ key: 'overview' }, { key: 'sessions', count: 0 }] },
+    { label: 'catalog', items: [{ key: 'features', count: 0 }, { key: 'schemas', count: 0 }] },
+    { label: 'system', items: [{ key: 'soul', count: 1 }, { key: 'logs', count: 3 }] },
+  ];
+  const keys = effectiveMoreKeys(groups.flatMap((g) => g.items), PROJECT_MORE_TABS);
+  const r = splitGroups(groups, keys);
+  assert.deepEqual(r.groups.map((g) => g.label), ['core', 'system']);
+  assert.deepEqual(r.groups[0].items.map((i) => i.key), ['overview']);
+  assert.deepEqual(r.more.map((i) => i.key), ['sessions', 'features', 'schemas', 'logs']);
 });
 
 check('showCount only for positive numbers', () => {

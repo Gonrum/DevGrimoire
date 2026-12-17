@@ -369,14 +369,17 @@ export default function CustomerDetail() {
     (secret) => secret.environmentId === null || linkedEnvIdSet.has(secret.environmentId),
   );
 
+  // Counts that include the linked-project aggregate are unknown while it
+  // loads, so their sidebar entries do not move under "more" and back.
+  const aggCount = (n: number): number | undefined => (aggLoading ? undefined : n);
   const navGroups: SidebarGroup<Tab>[] = [
     {
       label: t('sidebar.core'),
       items: [
         { key: 'overview', label: t('customers.tab.overview') },
-        { key: 'projects', label: t('customers.tab.projects'), count: links.length },
-        { key: 'todos', label: t('customers.tab.todos'), count: openCustomerTodos.length },
-        { key: 'activity', label: t('customers.tab.activity'), count: customerActivity.length + aggregate.activity.length },
+        { key: 'projects', label: t('customers.tab.projects'), pinned: true, count: links.length },
+        { key: 'todos', label: t('customers.tab.todos'), pinned: true, count: openCustomerTodos.length },
+        { key: 'activity', label: t('customers.tab.activity'), count: aggCount(customerActivity.length + aggregate.activity.length) },
       ],
     },
     {
@@ -394,8 +397,8 @@ export default function CustomerDetail() {
     {
       label: t('sidebar.system'),
       items: [
-        { key: 'environments', label: t('customers.tab.environments'), count: customerEnvironments.length + linkedOnlyEnvironments.length },
-        { key: 'secrets', label: t('customers.tab.secrets'), count: customerSecrets.length + linkedSecrets.length },
+        { key: 'environments', label: t('customers.tab.environments'), count: aggCount(customerEnvironments.length + linkedOnlyEnvironments.length) },
+        { key: 'secrets', label: t('customers.tab.secrets'), count: aggCount(customerSecrets.length + linkedSecrets.length) },
         { key: 'monitoring', label: t('customers.tab.monitoring') },
         { key: 'ssh', label: t('customers.tab.ssh') },
         { key: 'kube', label: t('customers.tab.kube') },
@@ -514,16 +517,19 @@ export default function CustomerDetail() {
             {t('customers.export')}
           </button>
         </div>
-        {customer.description && (
+        {/* Description, meta line and tags only on the overview; other tabs stay focused. */}
+        {tab === 'overview' && customer.description && (
           <p className="mb-1 text-sm text-gray-500 truncate" title={customer.description}>{customer.description}</p>
         )}
-        <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs sm:text-sm text-gray-500">
-          {customer.website && <span>{t('customers.website')}: {customer.website}</span>}
-          {customer.primaryContactName && <span>{t('customers.primaryContact')}: {customer.primaryContactName}</span>}
-          <span>{t('common.created')}: {new Date(customer.createdAt).toLocaleDateString(dateLocale)}</span>
-          <span>{t('common.updated')}: {new Date(customer.updatedAt).toLocaleDateString(dateLocale)}</span>
-        </div>
-        {customer.tags.length > 0 && (
+        {tab === 'overview' && (
+          <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs sm:text-sm text-gray-500">
+            {customer.website && <span>{t('customers.website')}: {customer.website}</span>}
+            {customer.primaryContactName && <span>{t('customers.primaryContact')}: {customer.primaryContactName}</span>}
+            <span>{t('common.created')}: {new Date(customer.createdAt).toLocaleDateString(dateLocale)}</span>
+            <span>{t('common.updated')}: {new Date(customer.updatedAt).toLocaleDateString(dateLocale)}</span>
+          </div>
+        )}
+        {tab === 'overview' && customer.tags.length > 0 && (
           <div className="flex flex-wrap gap-1 mt-2">
             {customer.tags.map((tag) => (
               <Badge key={tag} color="bg-violet-900/40 text-cyan-300">
