@@ -50,7 +50,7 @@ export default function ProjectOverview({
             {t('projectDetail.overview.viewAll')}
           </button>
         </div>
-        <ActivityList activities={activities.slice(0, ACTIVITY_LIMIT)} />
+        <ActivityList activities={activities} limit={ACTIVITY_LIMIT} />
       </div>
     </div>
   );

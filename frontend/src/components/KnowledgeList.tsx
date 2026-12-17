@@ -14,6 +14,7 @@ import ConfirmButton from './ui/ConfirmButton';
 import { FormInput, FormSelect } from './ui/FormField';
 import FilterPill from './ui/FilterPill';
 import TabToolbar from './ui/TabToolbar';
+import { markdownToPlainText } from '../lib/plain-text';
 
 /** Laufzeit-Whitelist des Scope-`<select>` — vorher ein blanker Cast. */
 const KNOWLEDGE_SCOPES = ['project', 'customer', 'global'] as const;
@@ -167,6 +168,14 @@ function KnowledgeForm({
   );
 }
 
+const EXCERPT_MAX = 200;
+
+/** One-line plain-text preview of markdown content for the collapsed row. */
+function markdownExcerpt(markdown: string): string {
+  const text = markdownToPlainText(markdown).replace(/\|/g, ' ').replace(/\s+/g, ' ').trim();
+  return text.length > EXCERPT_MAX ? `${text.slice(0, EXCERPT_MAX).trimEnd()}…` : text;
+}
+
 export default function KnowledgeList({
   entries,
   projectId,
@@ -189,20 +198,22 @@ export default function KnowledgeList({
   const targetId = searchParams.get('id');
   const [handledId, setHandledId] = useState<string | null>(null);
   const [highlightId, setHighlightId] = useState<string | null>(null);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
 
-  // Open an entry linked via ?id=: clear the category filter, then highlight it.
+  // Open an entry linked via ?id=: clear the category filter, expand and highlight it.
   // Adjusted during render (not in an effect); runs once per id, as soon as the
   // entry is present (entries may load late).
   if (targetId && handledId !== targetId && entries.some((e) => e._id === targetId)) {
     setHandledId(targetId);
     setSelectedCategory(null);
     setHighlightId(targetId);
+    setExpandedId(targetId);
   }
 
   // Scroll after the card has rendered; drop the highlight after 3 s.
   useEffect(() => {
     if (!highlightId || showForm) return;
-    document.getElementById(`knowledge-${highlightId}`)?.scrollIntoView({ block: 'center' });
+    document.getElementById(`knowledge-${highlightId}`)?.scrollIntoView({ block: 'start' });
     const timer = setTimeout(() => setHighlightId(null), 3000);
     return () => clearTimeout(timer);
   }, [highlightId, showForm]);
@@ -283,66 +294,87 @@ export default function KnowledgeList({
       ) : visibleEntries.length === 0 ? (
         <EmptyState message={t('knowledge.noFiltered')} />
       ) : (
-        <div className="space-y-4">
-          {visibleEntries.map((e) => (
-            <Card
-              key={e._id}
-              id={`knowledge-${e._id}`}
-              className={e._id === highlightId ? 'ring-2 ring-indigo-400' : undefined}
-            >
-              <div className="flex items-center justify-between gap-2 mb-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <h3 className="text-sm font-semibold truncate">{e.topic}</h3>
-                  {e.category && (
-                    <Badge color="bg-indigo-900/40 text-indigo-300">
-                      {e.category}
-                    </Badge>
-                  )}
-                  {e.scope === 'global' && (
-                    <Badge color="bg-cyan-900/40 text-cyan-300">
-                      {t('knowledge.scopeGlobalShort')}
-                    </Badge>
-                  )}
-                  {e.scope === 'customer' && (
-                    <Badge color="bg-amber-900/40 text-amber-300">
-                      {t('knowledge.scopeCustomerShort')}
-                    </Badge>
-                  )}
-                </div>
-                <span className="text-xs text-gray-600 shrink-0">
-                  {new Date(e.updatedAt).toLocaleDateString(i18n.language === 'de' ? 'de-DE' : 'en-US')}
-                </span>
-              </div>
-              <Markdown className="text-gray-400">{e.content}</Markdown>
-              {e.tags.length > 0 && (
-                <div className="flex flex-wrap gap-1 mt-3">
-                  {e.tags.map((tag) => (
-                    <Badge key={tag} color="bg-purple-900/40 text-purple-300">
-                      {tag}
-                    </Badge>
-                  ))}
-                </div>
-              )}
-              <div className="flex gap-2 mt-4 pt-3 border-t border-gray-800">
-                <Button
-                  size="xs"
-                  onClick={() => {
-                    setEditingEntry(e);
-                    setShowForm(true);
-                  }}
+        <Card padding="none" className="divide-y divide-gray-800 overflow-hidden">
+          {visibleEntries.map((e) => {
+            const expanded = e._id === expandedId;
+            const excerpt = expanded ? '' : markdownExcerpt(e.content);
+            return (
+              <div
+                key={e._id}
+                id={`knowledge-${e._id}`}
+                className={e._id === highlightId ? 'ring-2 ring-inset ring-indigo-400' : undefined}
+              >
+                <button
+                  type="button"
+                  aria-expanded={expanded}
+                  onClick={() => setExpandedId(expanded ? null : e._id)}
+                  className="w-full text-left px-4 py-2.5 hover:bg-gray-800/40 transition-colors"
                 >
-                  {t('common.edit')}
-                </Button>
-                <ConfirmButton
-                  onConfirm={() => handleDelete(e)}
-                  label={t('common.delete')}
-                  confirmLabel={t('common.confirmDeleteLong')}
-                  size="xs"
-                />
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className={`text-gray-500 text-xs shrink-0 transition-transform ${expanded ? 'rotate-90' : ''}`} aria-hidden>
+                        ▸
+                      </span>
+                      <span className="text-sm font-semibold truncate">{e.topic}</span>
+                      {e.category && (
+                        <Badge color="bg-indigo-900/40 text-indigo-300">
+                          {e.category}
+                        </Badge>
+                      )}
+                      {e.scope === 'global' && (
+                        <Badge color="bg-cyan-900/40 text-cyan-300">
+                          {t('knowledge.scopeGlobalShort')}
+                        </Badge>
+                      )}
+                      {e.scope === 'customer' && (
+                        <Badge color="bg-amber-900/40 text-amber-300">
+                          {t('knowledge.scopeCustomerShort')}
+                        </Badge>
+                      )}
+                    </div>
+                    <span className="text-xs text-gray-600 shrink-0">
+                      {new Date(e.updatedAt).toLocaleDateString(i18n.language === 'de' ? 'de-DE' : 'en-US')}
+                    </span>
+                  </div>
+                  {excerpt && (
+                    <p className="text-xs text-gray-500 truncate mt-0.5 pl-5">{excerpt}</p>
+                  )}
+                </button>
+                {expanded && (
+                  <div className="px-4 pb-4 pl-9">
+                    <Markdown className="text-gray-400">{e.content}</Markdown>
+                    {e.tags.length > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-3">
+                        {e.tags.map((tag) => (
+                          <Badge key={tag} color="bg-purple-900/40 text-purple-300">
+                            {tag}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+                    <div className="flex gap-2 mt-4 pt-3 border-t border-gray-800">
+                      <Button
+                        size="xs"
+                        onClick={() => {
+                          setEditingEntry(e);
+                          setShowForm(true);
+                        }}
+                      >
+                        {t('common.edit')}
+                      </Button>
+                      <ConfirmButton
+                        onConfirm={() => handleDelete(e)}
+                        label={t('common.delete')}
+                        confirmLabel={t('common.confirmDeleteLong')}
+                        size="xs"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
-            </Card>
-          ))}
-        </div>
+            );
+          })}
+        </Card>
       )}
     </div>
   );

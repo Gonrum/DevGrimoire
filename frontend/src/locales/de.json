@@ -781,6 +781,8 @@
     "title": "Fragen-Übersicht",
     "totalLabel": "{{count}} insgesamt",
     "empty": "Keine Fragen gefunden.",
+    "emptyOpen": "Keine offenen Fragen.",
+    "showAnswered": "Beantwortete und weitere anzeigen",
     "filterStatus": "Status",
     "filterDirection": "Richtung",
     "filterProject": "Projekt",
@@ -1465,7 +1467,10 @@
     "minutesAgo": "vor {{count}} Min.",
     "hoursAgo": "vor {{count}} Std.",
     "daysAgo_one": "vor {{count}} Tag",
-    "daysAgo_other": "vor {{count}} Tagen"
+    "daysAgo_other": "vor {{count}} Tagen",
+    "showMore": "Mehr anzeigen",
+    "showLess": "Weniger anzeigen",
+    "repeated": "{{count}}× hintereinander"
   },
   "notifications": {
     "title": "Benachrichtigungen",

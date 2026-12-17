@@ -242,27 +242,20 @@ export default function CustomersOverview() {
               )}
               {(() => {
                 const stats = statsByCustomer[customer._id];
-                if (!stats) return null;
+                // T-573: zero counts are noise — only show badges with a value.
+                if (!stats || (stats.openTodoCount === 0 && stats.projectCount === 0)) return null;
                 return (
                   <div className="flex flex-wrap gap-2 mt-3">
-                    <Badge
-                      color={
-                        stats.openTodoCount > 0
-                          ? 'bg-amber-900/40 text-amber-300 border border-amber-800/50'
-                          : 'bg-gray-800 text-gray-500'
-                      }
-                    >
-                      {t('customers.dashboard.openTodos', { count: stats.openTodoCount })}
-                    </Badge>
-                    <Badge
-                      color={
-                        stats.projectCount > 0
-                          ? 'bg-violet-900/40 text-violet-300 border border-violet-800/50'
-                          : 'bg-rose-900/40 text-rose-300 border border-rose-800/50'
-                      }
-                    >
-                      {t('customers.dashboard.projects', { count: stats.projectCount })}
-                    </Badge>
+                    {stats.openTodoCount > 0 && (
+                      <Badge color="bg-amber-900/40 text-amber-300 border border-amber-800/50">
+                        {t('customers.dashboard.openTodos', { count: stats.openTodoCount })}
+                      </Badge>
+                    )}
+                    {stats.projectCount > 0 && (
+                      <Badge color="bg-violet-900/40 text-violet-300 border border-violet-800/50">
+                        {t('customers.dashboard.projects', { count: stats.projectCount })}
+                      </Badge>
+                    )}
                   </div>
                 );
               })()}

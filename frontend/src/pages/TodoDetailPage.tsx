@@ -302,6 +302,7 @@ export default function TodoDetailPage() {
             {todo.displayNumber && <span className="text-gray-500 font-normal mr-2">{todo.displayNumber}</span>}
             {todo.title}
           </h1>
+          {/* Status line with the primary actions; archive/delete stay subdued on the right */}
           <div className="flex flex-wrap items-center gap-2 mb-4">
             <Badge color={STATUS_COLORS[todo.status]} rounded="full">
               {STATUS_LABELS[todo.status]()}
@@ -309,6 +310,20 @@ export default function TodoDetailPage() {
             <span className={`text-xs ${PRIORITY_COLORS[todo.priority]}`}>
               {PRIORITY_LABELS[todo.priority]()}
             </span>
+            {STATUS_TRANSITIONS[todo.status].map((tr) => (
+              <Button key={tr.next} type="button" variant={TRANSITION_BUTTON_VARIANT[tr.next]} size="sm" onClick={() => { void handleStatusChange(tr.next); }}>
+                {tr.label()}
+              </Button>
+            ))}
+            <Button type="button" variant="edit" size="sm" onClick={() => setEditing(true)}>
+              {t('common.edit')}
+            </Button>
+            <div className="ml-auto flex items-center gap-1">
+              <Button type="button" variant="ghost" size="xs" onClick={() => { void handleToggleArchive(todo); }}>
+                {todo.archived ? t('common.restore') : t('common.archive')}
+              </Button>
+              <ConfirmButton onConfirm={handleDelete} variant="ghost" size="xs" />
+            </div>
           </div>
 
           {/* Sticky tab bar */}
@@ -375,27 +390,6 @@ export default function TodoDetailPage() {
                   <p>{t('common.updated')}: {new Date(todo.updatedAt).toLocaleString(i18n.language === 'de' ? 'de-DE' : 'en-US')}</p>
                 )}
               </div>
-
-              <DetailSection title={t('common.actions')} className="mb-8">
-                <div className="flex flex-wrap items-center gap-2">
-                  {STATUS_TRANSITIONS[todo.status].map((tr) => (
-                    <Button key={tr.next} type="button" variant={TRANSITION_BUTTON_VARIANT[tr.next]} size="sm" onClick={() => { void handleStatusChange(tr.next); }}>
-                      {tr.label()}
-                    </Button>
-                  ))}
-                  <Button type="button" variant="edit" size="sm" onClick={() => setEditing(true)}>
-                    {t('common.edit')}
-                  </Button>
-                  <Button type="button" variant="neutral" size="sm" onClick={() => { void handleToggleArchive(todo); }}>
-                    {todo.archived ? t('common.restore') : t('common.archive')}
-                  </Button>
-                  <ConfirmButton
-                    onConfirm={handleDelete}
-                    size="sm"
-                    className="sm:ml-auto"
-                  />
-                </div>
-              </DetailSection>
 
               <TodoValidationSection
                 todoId={todoId!}

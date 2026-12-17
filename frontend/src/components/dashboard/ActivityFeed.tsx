@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Activity, api, Project } from '../../api/client';
 import { useDashboardEvents } from '../../hooks/useProjectEvents';
 import Badge from '../ui/Badge';
+import { groupActivityFeed } from '../../lib/activity-feed';
 
 interface Props {
   projectsById: Record<string, Project>;
@@ -59,6 +60,9 @@ function activityLinkFor(act: Activity): string | null {
   return null;
 }
 
+// Rows shown before the user asks for more (T-567).
+const INITIAL_VISIBLE = 15;
+
 const ENTITY_ICON: Record<string, string> = {
   todo: '✓',
   knowledge: '📚',
@@ -96,6 +100,9 @@ export default function ActivityFeed({ projectsById }: Props) {
   const { t, i18n } = useTranslation();
   const [items, setItems] = useState<Activity[]>([]);
   const [loading, setLoading] = useState(true);
+  const [expanded, setExpanded] = useState(false);
+  const groups = useMemo(() => groupActivityFeed(items), [items]);
+  const visible = expanded ? groups : groups.slice(0, INITIAL_VISIBLE);
 
   const load = useCallback(async () => {
     try {
@@ -121,13 +128,13 @@ export default function ActivityFeed({ projectsById }: Props) {
   useDashboardEvents(() => { void load(); });
 
   if (loading) return null;
-  if (items.length === 0) return null;
+  if (groups.length === 0) return null;
 
   return (
     <div className="mb-8">
       <h2 className="text-lg sm:text-xl font-bold mb-4">{t('dashboard.activity')}</h2>
       <div className="bg-gray-900 border border-gray-800 rounded-lg divide-y divide-gray-800">
-        {items.map((act) => {
+        {visible.map(({ activity: act, count }) => {
           const url = activityLinkFor(act);
           const icon = ENTITY_ICON[act.entity] ?? '•';
           const scopeName = act.projectId
@@ -144,6 +151,11 @@ export default function ActivityFeed({ projectsById }: Props) {
               <span className="text-sm text-gray-200 truncate flex-1">
                 {act.summary || `${act.entity} ${act.action}`}
               </span>
+              {count > 1 && (
+                <span className="text-xs text-gray-500 shrink-0" title={t('activity.repeated', { count })}>
+                  ×{count}
+                </span>
+              )}
               {act.username && (
                 <span className="text-xs text-gray-500 shrink-0">{act.username}</span>
               )}
@@ -165,6 +177,15 @@ export default function ActivityFeed({ projectsById }: Props) {
           );
         })}
       </div>
+      {groups.length > INITIAL_VISIBLE && (
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          className="mt-2 text-xs text-cyan-400 hover:text-cyan-300"
+        >
+          {expanded ? t('activity.showLess') : t('activity.showMore')}
+        </button>
+      )}
     </div>
   );
 }

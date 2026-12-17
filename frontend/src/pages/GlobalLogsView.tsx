@@ -6,7 +6,7 @@ import { LoadingText } from '../components/ui/LoadingSpinner';
 
 /**
  * T-338: cross-project log viewer for admins. Loads the project list
- * (for the multi-select filter + per-row labels) once, then defers all
+ * (for the project filter + per-row labels) once, then defers all
  * filtering + fetching to LogList in its global mode.
  */
 export default function GlobalLogsView() {

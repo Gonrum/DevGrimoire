@@ -33,6 +33,11 @@ const STATUS_OPTIONS: QuestionStatus[] = [
 ];
 const PAGE_SIZE = 25;
 
+/** T-572: the overview opens on open questions only. */
+const DEFAULT_STATUS_FILTER: readonly QuestionStatus[] = ['pending'];
+/** Wider set offered from the empty state ("show answered too"). */
+const BROAD_STATUS_FILTER: readonly QuestionStatus[] = ['pending', 'snoozed', 'expired', 'answered'];
+
 /*
  * `<select>`-Werte sind `string`. Die Liste macht aus dem früheren Cast eine
  * echte Prüfung — ein umbenannter Options-Wert landet damit nicht mehr
@@ -62,7 +67,7 @@ export default function QuestionsOverview() {
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState<Set<QuestionStatus>>(
-    () => new Set<QuestionStatus>(['pending', 'snoozed', 'expired', 'answered']),
+    () => new Set<QuestionStatus>(DEFAULT_STATUS_FILTER),
   );
   const [directionFilter, setDirectionFilter] = useState<QuestionDirection | ''>('');
   const [projectFilter, setProjectFilter] = useState<string>('');
@@ -154,6 +159,20 @@ export default function QuestionsOverview() {
     setOffset(0);
   };
 
+  // True while only the default "open" status is selected and no other
+  // filter narrows the list — then an empty result means "nothing open".
+  const onlyDefaultFilter =
+    statusFilter.size === DEFAULT_STATUS_FILTER.length
+    && DEFAULT_STATUS_FILTER.every((s) => statusFilter.has(s))
+    && !directionFilter
+    && !projectFilter
+    && !appliedQ.trim();
+
+  const showBroadStatus = () => {
+    setStatusFilter(new Set<QuestionStatus>(BROAD_STATUS_FILTER));
+    setOffset(0);
+  };
+
   const onActionDone = (msg: string) => {
     showSuccess(msg);
     setActive(null);
@@ -167,11 +186,11 @@ export default function QuestionsOverview() {
           <span className="mr-2" aria-hidden="true">❓</span>
           {t('questionsPage.title')}
         </h1>
-        <span className="text-sm text-gray-500">
-          {total > 0
-            ? t('questionsPage.totalLabel', { count: total })
-            : t('questionsPage.empty')}
-        </span>
+        {total > 0 && (
+          <span className="text-sm text-gray-500">
+            {t('questionsPage.totalLabel', { count: total })}
+          </span>
+        )}
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
@@ -249,7 +268,20 @@ export default function QuestionsOverview() {
       {loading ? (
         <LoadingText />
       ) : items.length === 0 ? (
-        <EmptyState message={t('questionsPage.empty')} />
+        onlyDefaultFilter ? (
+          <EmptyState message={t('questionsPage.emptyOpen')}>
+            {' '}
+            <button
+              type="button"
+              onClick={showBroadStatus}
+              className="text-cyan-400 hover:text-cyan-300 hover:underline"
+            >
+              {t('questionsPage.showAnswered')}
+            </button>
+          </EmptyState>
+        ) : (
+          <EmptyState message={t('questionsPage.empty')} />
+        )
       ) : (
         <ul className="space-y-2">
           {items.map((entry) => (
@@ -273,7 +305,7 @@ export default function QuestionsOverview() {
                         ? t('questions.directionUserToAgent')
                         : t('questions.directionAgentToUser')}
                     </Badge>
-                    <QuestionAudienceBadge question={entry} usersById={usersById} />
+                    <QuestionAudienceBadge question={entry} usersById={usersById} hideDefault />
                   </div>
                   <span className="text-[11px] text-gray-600 shrink-0">
                     {new Date(entry.createdAt).toLocaleString(dateLocale, {

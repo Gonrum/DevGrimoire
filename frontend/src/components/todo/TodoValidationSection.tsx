@@ -214,50 +214,47 @@ export default function TodoValidationSection({ todoId, projectId, basePath, onE
     }
   };
 
-  if (latest === undefined) return null;
+  // Nothing to show until a run exists: no empty "no runs yet" section.
+  if (!latest) return null;
 
-  const bugTodoIdFromMeta = (latest?.metadata?.bugTodoId) || undefined;
+  const bugTodoIdFromMeta = latest.metadata?.bugTodoId || undefined;
 
   return (
     <DetailSection title={t('validation.sectionTitle')} className="mb-5">
-      {latest === null ? (
-        <p className="text-xs text-gray-700 italic">{t('validation.noReports')}</p>
-      ) : (
-        <div className="space-y-3">
-          <div>
-            <div className="text-xs text-gray-500 mb-1">{t('validation.latest')}</div>
-            <ReportCard
-              report={latest}
-              basePath={basePath}
-              bugTodoId={bugTodoIdFromMeta}
-              bugTodoDisplay={bugTodoNumber}
-              onProposeBugTodo={projectId ? () => { void handleProposeBugTodo(); } : undefined}
-              proposing={proposing}
-              t={t}
-            />
-          </div>
-
-          <div>
-            <button
-              type="button"
-              onClick={() => setHistoryOpen((v) => !v)}
-              className="text-xs text-gray-500 hover:text-gray-300"
-            >
-              {historyOpen ? t('validation.hideHistory') : t('validation.showHistory')}
-            </button>
-            {historyOpen && history && history.length > 1 && (
-              <div className="mt-2 space-y-2">
-                {history.slice(1).map((r) => (
-                  <ReportCard key={r._id} report={r} basePath={basePath} t={t} />
-                ))}
-              </div>
-            )}
-            {historyOpen && history && history.length <= 1 && (
-              <p className="text-xs text-gray-700 italic mt-2">—</p>
-            )}
-          </div>
+      <div className="space-y-3">
+        <div>
+          <div className="text-xs text-gray-500 mb-1">{t('validation.latest')}</div>
+          <ReportCard
+            report={latest}
+            basePath={basePath}
+            bugTodoId={bugTodoIdFromMeta}
+            bugTodoDisplay={bugTodoNumber}
+            onProposeBugTodo={projectId ? () => { void handleProposeBugTodo(); } : undefined}
+            proposing={proposing}
+            t={t}
+          />
         </div>
-      )}
+
+        <div>
+          <button
+            type="button"
+            onClick={() => setHistoryOpen((v) => !v)}
+            className="text-xs text-gray-500 hover:text-gray-300"
+          >
+            {historyOpen ? t('validation.hideHistory') : t('validation.showHistory')}
+          </button>
+          {historyOpen && history && history.length > 1 && (
+            <div className="mt-2 space-y-2">
+              {history.slice(1).map((r) => (
+                <ReportCard key={r._id} report={r} basePath={basePath} t={t} />
+              ))}
+            </div>
+          )}
+          {historyOpen && history && history.length <= 1 && (
+            <p className="text-xs text-gray-700 italic mt-2">—</p>
+          )}
+        </div>
+      </div>
     </DetailSection>
   );
 }

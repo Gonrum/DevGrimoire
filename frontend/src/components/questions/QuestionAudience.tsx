@@ -9,13 +9,22 @@ import { Question, QuestionResponse, UserInfo } from '../../api/client';
 export function QuestionAudienceBadge({
   question,
   usersById,
+  hideDefault = false,
 }: {
   question: Question;
   usersById: Record<string, UserInfo>;
+  /**
+   * Render nothing for the default audience (no explicit user, role or
+   * broadcast and no active escalation), so list rows only flag the
+   * unusual cases.
+   */
+  hideDefault?: boolean;
 }) {
   const { t } = useTranslation();
   const resolved = question.resolvedTargetUserIds ?? [];
   const escalationActive = (question.escalationStep ?? 0) > 0;
+  const isDefaultAudience = !question.targetUserId && !question.targetRole && !question.broadcast;
+  if (hideDefault && isDefaultAudience && !escalationActive) return null;
 
   let label: string;
   if (question.targetUserId) {

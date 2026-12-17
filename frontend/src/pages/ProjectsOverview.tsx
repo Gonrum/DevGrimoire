@@ -7,6 +7,7 @@ import { useDashboardEvents } from '../hooks/useProjectEvents';
 import { useToast } from '../components/Toast';
 import ButtonLink from '../components/ui/ButtonLink';
 import Badge from '../components/ui/Badge';
+import TechStackBadges from '../components/projects/TechStackBadges';
 import EmptyState from '../components/ui/EmptyState';
 import Markdown from '../components/Markdown';
 import { LoadingText } from '../components/ui/LoadingSpinner';
@@ -348,15 +349,7 @@ export default function ProjectsOverview() {
             <Markdown>{p.description}</Markdown>
           </div>
         )}
-        {p.techStack.length > 0 && (
-          <div className="flex flex-wrap gap-1 mb-1.5">
-            {p.techStack.map((tech) => (
-              <Badge key={tech} color="bg-gray-800 text-gray-300">
-                {tech}
-              </Badge>
-            ))}
-          </div>
-        )}
+        <TechStackBadges techStack={p.techStack} className="mb-1.5" />
         {tagsToShow.length > 0 && (
           <div className="flex flex-wrap gap-1">
             {tagsToShow.map((tag) => (

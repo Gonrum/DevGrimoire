@@ -15,8 +15,6 @@ interface Props {
   /** Initial direction filter. Default: undefined → both. */
   initialDirection?: QuestionDirection;
   className?: string;
-  /** Render nothing (instead of an empty-state box) once loaded with zero questions. */
-  hideWhenEmpty?: boolean;
   /** Reports the unfiltered open-question total after each load (pass a stable setter). */
   onTotalChange?: (total: number) => void;
 }
@@ -29,12 +27,15 @@ const PAGE_SIZE = 8;
  * question opens an answer modal; user→agent questions deep-link to the
  * corresponding todo (where the agent's reply will land).
  */
-export default function PendingQuestionsWidget({ projectId, initialDirection, className = '', hideWhenEmpty = false, onTotalChange }: Props) {
+export default function PendingQuestionsWidget({ projectId, initialDirection, className = '', onTotalChange }: Props) {
   const { t, i18n } = useTranslation();
   const { showSuccess, showError } = useToast();
   const [items, setItems] = useState<Question[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
+  // Stays false until the first response arrived, so the widget never flashes
+  // an empty box while it loads (T-566).
+  const [loadedOnce, setLoadedOnce] = useState(false);
   const [direction, setDirection] = useState<QuestionDirection | ''>(initialDirection ?? '');
   const [projectsById, setProjectsById] = useState<Record<string, Project>>({});
   const [usersById, setUsersById] = useState<Record<string, UserInfo>>({});
@@ -85,7 +86,10 @@ export default function PendingQuestionsWidget({ projectId, initialDirection, cl
           setTotal(0);
         }
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+          setLoadedOnce(true);
+        }
       }
     };
 
@@ -152,8 +156,11 @@ export default function PendingQuestionsWidget({ projectId, initialDirection, cl
     if (!loading && direction === '') onTotalChange?.(total);
   }, [loading, direction, total, onTotalChange]);
 
-  // A direction filter narrows the list, so only hide when unfiltered.
-  if (hideWhenEmpty && !loading && items.length === 0 && direction === '' && !activeQuestion) return null;
+  // Nothing open → no box at all (T-566). A direction filter the user picked
+  // narrows the list, so an empty filtered result keeps the box (and its
+  // filter buttons) visible; the live subscription above brings it back.
+  if (!loadedOnce) return null;
+  if (items.length === 0 && direction === (initialDirection ?? '') && !activeQuestion) return null;
 
   return (
     <section

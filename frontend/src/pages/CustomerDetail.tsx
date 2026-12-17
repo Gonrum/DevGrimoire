@@ -595,7 +595,8 @@ export default function CustomerDetail() {
       )}
 
       <div className="flex gap-6">
-        <div className="hidden lg:block shrink-0 sticky top-4 self-start max-h-[calc(100vh-2rem)] overflow-y-auto">
+        {/* pb-20 keeps the last entries scrollable above the fixed notepad button (bottom-left, T-574) */}
+        <div className="hidden lg:block shrink-0 sticky top-4 self-start max-h-[calc(100vh-2rem)] overflow-y-auto pb-20">
           {sidebarNav()}
         </div>
         <div className="flex-1 min-w-0">

@@ -6,6 +6,7 @@ import { useDashboardEvents } from '../hooks/useProjectEvents';
 import { useToast } from '../components/Toast';
 import { STATUS_LABELS, STATUS_COLORS, PRIORITY_COLORS, PRIORITY_LABELS } from '../components/todo-utils';
 import Badge from '../components/ui/Badge';
+import TechStackBadges from '../components/projects/TechStackBadges';
 import Markdown from '../components/Markdown';
 import PendingQuestionsWidget from '../components/dashboard/PendingQuestionsWidget';
 import ActivityFeed from '../components/dashboard/ActivityFeed';
@@ -135,15 +136,7 @@ export default function Dashboard() {
                     <Markdown>{p.description}</Markdown>
                   </div>
                 )}
-                {p.techStack.length > 0 && (
-                  <div className="flex flex-wrap gap-1">
-                    {p.techStack.map((tech) => (
-                      <Badge key={tech} color="bg-gray-800 text-gray-300">
-                        {tech}
-                      </Badge>
-                    ))}
-                  </div>
-                )}
+                <TechStackBadges techStack={p.techStack} />
                 <p className="text-xs text-gray-600 mt-3">
                   {t('common.updated')}: {new Date(p.updatedAt).toLocaleDateString(dateLocale)}
                 </p>

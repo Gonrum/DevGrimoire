@@ -58,8 +58,12 @@ export default function LogList({ projectId, projects }: LogListProps) {
   const [serviceFilter, setServiceFilter] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [searchActive, setSearchActive] = useState('');
-  // T-338: multi-project filter for global mode.
-  const [projectFilter, setProjectFilter] = useState<string[]>([]);
+  // T-338/T-571: project filter for global mode (single select, null = all).
+  const [projectFilter, setProjectFilter] = useState<string | null>(null);
+  const sortedProjects = useMemo(
+    () => [...(projects ?? [])].sort((a, b) => a.name.localeCompare(b.name)),
+    [projects],
+  );
   const projectsById = useMemo(() => {
     const map: Record<string, Project> = {};
     for (const p of projects ?? []) map[p._id] = p;
@@ -84,7 +88,7 @@ export default function LogList({ projectId, projects }: LogListProps) {
   const loadLogs = useCallback(() => {
     const fetch = globalMode
       ? api.logs.listGlobal({
-          projectIds: projectFilter.length > 0 ? projectFilter : undefined,
+          projectIds: projectFilter ? [projectFilter] : undefined,
           level: levelFilter || undefined,
           service: serviceFilter || undefined,
           search: searchActive || undefined,
@@ -169,6 +173,19 @@ export default function LogList({ projectId, projects }: LogListProps) {
             ))}
           </select>
         )}
+        {globalMode && sortedProjects.length > 0 && (
+          <select
+            value={projectFilter || ''}
+            onChange={(e) => setProjectFilter(e.target.value || null)}
+            aria-label={de ? 'Projekt' : 'Project'}
+            className="bg-gray-800 border border-gray-700 rounded-lg px-2 py-1.5 text-sm text-gray-300 focus:outline-hidden focus:border-violet-600"
+          >
+            <option value="">{de ? 'Alle Projekte' : 'All projects'}</option>
+            {sortedProjects.map((p) => (
+              <option key={p._id} value={p._id}>{p.name}</option>
+            ))}
+          </select>
+        )}
         {globalMode && (
           <input
             type="text"
@@ -191,39 +208,16 @@ export default function LogList({ projectId, projects }: LogListProps) {
             {level}
           </button>
         ))}
-        {(levelFilter || serviceFilter || searchActive || projectFilter.length > 0) && (
+        {(levelFilter || serviceFilter || searchActive || projectFilter) && (
           <button
             type="button"
-            onClick={() => { setLevelFilter(null); setServiceFilter(null); setSearch(''); setSearchActive(''); setProjectFilter([]); }}
+            onClick={() => { setLevelFilter(null); setServiceFilter(null); setSearch(''); setSearchActive(''); setProjectFilter(null); }}
             className="text-xs text-gray-500 hover:text-gray-300 px-2 py-1"
           >
             {de ? 'Filter zurücksetzen' : 'Clear filters'}
           </button>
         )}
       </div>
-
-      {/* T-338: project multi-select for global mode */}
-      {globalMode && projects && projects.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-xs text-gray-500 mr-1">{de ? 'Projekte:' : 'Projects:'}</span>
-          {projects.map((p) => {
-            const sel = projectFilter.includes(p._id);
-            return (
-              <button
-                key={p._id}
-                type="button"
-                onClick={() => setProjectFilter((prev) => sel ? prev.filter((id) => id !== p._id) : [...prev, p._id])}
-                className={`text-xs rounded-full px-2 py-0.5 transition-colors ${sel ? 'bg-cyan-700 text-cyan-100' : 'bg-gray-800 text-gray-400 hover:bg-gray-700'}`}
-              >
-                {p.name}
-              </button>
-            );
-          })}
-          {projectFilter.length > 0 && (
-            <span className="text-xs text-gray-500">({projectFilter.length} {de ? 'aktiv' : 'active'})</span>
-          )}
-        </div>
-      )}
 
       {/* Log entries */}
       {loading ? (

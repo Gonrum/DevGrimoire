@@ -2,6 +2,7 @@ import { useState, useMemo, useRef, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Todo, Milestone, QuestionsByTodoSummary, api } from '../api/client';
+import { markdownToPlainText } from '../lib/plain-text';
 import { errorMessage, optionOr } from '../lib/narrow';
 import i18n from '../i18n';
 import Markdown from './Markdown';
@@ -308,9 +309,9 @@ function TodoCard({ todo, allTodos, basePath, onUpdate, onDragStart, showError, 
       </div>
       {hasOpenQuestion && <QuestionFlag summary={questionSummary} className="mt-1.5" />}
       {todo.description && (
-        <div className="mt-1 max-h-20 overflow-hidden text-gray-500">
-          <Markdown>{todo.description}</Markdown>
-        </div>
+        <p className="mt-1 text-xs text-gray-500 line-clamp-2 wrap-break-word">
+          {markdownToPlainText(todo.description)}
+        </p>
       )}
       <p className="text-xs text-gray-600 mt-1">
         {new Date(todo.createdAt).toLocaleDateString(dateLocale, { day: '2-digit', month: '2-digit', year: '2-digit' })}
@@ -397,7 +398,7 @@ function TodoListRow({ todo, basePath, onUpdate, showError, questionSummary }: {
             {hasOpenQuestion && <QuestionFlag summary={questionSummary} compact />}
             <AcceptanceProgressBadge todo={todo} />
           </div>
-          {todo.description && <div className="text-xs text-gray-600 line-clamp-1 mt-0.5">{todo.description}</div>}
+          {todo.description && <div className="text-xs text-gray-600 line-clamp-1 mt-0.5">{markdownToPlainText(todo.description)}</div>}
         </Link>
       </td>
       <td className="py-2.5 px-3 hidden sm:table-cell">

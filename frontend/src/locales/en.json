@@ -781,6 +781,8 @@
     "title": "Questions overview",
     "totalLabel": "{{count}} total",
     "empty": "No questions match the current filters.",
+    "emptyOpen": "No open questions.",
+    "showAnswered": "Show answered and others",
     "filterStatus": "Status",
     "filterDirection": "Direction",
     "filterProject": "Project",
@@ -1465,7 +1467,10 @@
     "minutesAgo": "{{count}}m ago",
     "hoursAgo": "{{count}}h ago",
     "daysAgo_one": "{{count}} day ago",
-    "daysAgo_other": "{{count}} days ago"
+    "daysAgo_other": "{{count}} days ago",
+    "showMore": "Show more",
+    "showLess": "Show less",
+    "repeated": "{{count}}× in a row"
   },
   "notifications": {
     "title": "Notifications",

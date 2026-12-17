@@ -65,6 +65,30 @@ export default function TodoDependenciesSection({ todo, allTodos, projectId, onC
     }
   };
 
+  const addSelect = (fieldClassName: string) => (
+    <FormSelect
+      fieldClassName={fieldClassName}
+      value=""
+      onChange={(e) => { void addDependency(e.target.value); }}
+    >
+      <option value="">{t('todoDetail.addDependency')}</option>
+      {availableDeps.map((entry) => (
+        <option key={entry._id} value={entry._id}>{entry.title}</option>
+      ))}
+    </FormSelect>
+  );
+
+  // No links in either direction: one compact line instead of two empty columns.
+  if (blockedBy.length === 0 && blocks.length === 0) {
+    if (availableDeps.length === 0) return null;
+    return (
+      <section className={`flex flex-wrap items-center gap-3 border-t border-gray-800 pt-5 ${className ?? ''}`}>
+        <h3 className="text-sm font-medium text-gray-400">{t('todoDetail.dependencies')}</h3>
+        {addSelect('min-w-0 flex-1 sm:max-w-xs')}
+      </section>
+    );
+  }
+
   return (
     <DetailSection title={t('todoDetail.dependencies')} className={className}>
       {hasBlockers && (
@@ -102,18 +126,7 @@ export default function TodoDependenciesSection({ todo, allTodos, projectId, onC
           ))}
         </div>
       </div>
-      {availableDeps.length > 0 && (
-        <FormSelect
-          fieldClassName="mt-3"
-          value=""
-          onChange={(e) => { void addDependency(e.target.value); }}
-        >
-          <option value="">{t('todoDetail.addDependency')}</option>
-          {availableDeps.map((entry) => (
-            <option key={entry._id} value={entry._id}>{entry.title}</option>
-          ))}
-        </FormSelect>
-      )}
+      {availableDeps.length > 0 && addSelect('mt-3')}
     </DetailSection>
   );
 }

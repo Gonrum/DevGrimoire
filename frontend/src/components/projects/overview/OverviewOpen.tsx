@@ -43,7 +43,7 @@ export default function OverviewOpen({
 
   return (
     <div className="space-y-4">
-      <PendingQuestionsWidget projectId={projectId} hideWhenEmpty onTotalChange={setQuestionCount} />
+      <PendingQuestionsWidget projectId={projectId} onTotalChange={setQuestionCount} />
 
       {nothingOpen ? (
         <div className="flex items-center gap-2 bg-gray-900 border border-gray-800 rounded-lg px-4 py-3 text-sm text-gray-400">

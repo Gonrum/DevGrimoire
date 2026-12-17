@@ -8,7 +8,7 @@ interface ConfirmButtonProps {
   onConfirm: () => void | Promise<void>;
   label?: string;
   confirmLabel?: string;
-  variant?: 'secondary' | 'danger' | 'danger-solid';
+  variant?: 'secondary' | 'ghost' | 'danger' | 'danger-solid';
   confirmVariant?: 'danger' | 'danger-solid';
   size?: 'none' | 'xs' | 'sm' | 'md' | 'lg';
   className?: string;
