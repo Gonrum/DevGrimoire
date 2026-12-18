@@ -1,5 +1,6 @@
 {
   "common": {
+    "subTabs": "Unterbereiche",
     "save": "Speichern",
     "saving": "Speichern...",
     "cancel": "Abbrechen",

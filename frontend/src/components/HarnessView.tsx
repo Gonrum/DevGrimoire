@@ -14,6 +14,8 @@ import Markdown from './Markdown';
 import MarkdownEditor from './MarkdownEditor';
 import Button from './ui/Button';
 import ConfirmButton from './ui/ConfirmButton';
+import SubTabs, { type SubTabItem } from './ui/SubTabs';
+import { Layers, Pencil } from 'lucide-react';
 import { FormInput, FormSelect } from './ui/FormField';
 
 /**
@@ -203,27 +205,21 @@ export default function HarnessView({ owner, resolveProjectId }: Props) {
     return <div className="text-gray-500 text-sm py-8 text-center">{t('common.loading')}</div>;
   }
 
+  const viewItems: SubTabItem<'edit' | 'resolved'>[] = [
+    { key: 'edit', label: t('harness.tabEdit'), icon: Pencil },
+    ...(resolveProjectId ? [{ key: 'resolved' as const, label: t('harness.tabResolved'), icon: Layers }] : []),
+  ];
+
   return (
     <div>
       <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-        <div className="flex gap-1">
-          <Button
-            variant={view === 'edit' ? 'primary' : 'ghost'}
-            size="sm"
-            onClick={() => setView('edit')}
-          >
-            {t('harness.tabEdit')}
-          </Button>
-          {resolveProjectId && (
-            <Button
-              variant={view === 'resolved' ? 'primary' : 'ghost'}
-              size="sm"
-              onClick={() => setView('resolved')}
-            >
-              {t('harness.tabResolved')}
-            </Button>
-          )}
-        </div>
+        <SubTabs
+          items={viewItems}
+          active={view}
+          onSelect={setView}
+          ariaLabel={t('common.subTabs')}
+          className="flex-1 min-w-0"
+        />
         {view === 'edit' && editingKey === null && (
           <Button variant="secondary" size="sm" onClick={startCreate}>
             {t('harness.addSection')}

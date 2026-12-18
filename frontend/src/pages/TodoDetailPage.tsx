@@ -16,6 +16,8 @@ import DetailSection from '../components/ui/DetailSection';
 import { FormInput, FormSelect } from '../components/ui/FormField';
 import { LoadingText } from '../components/ui/LoadingSpinner';
 import { WorkflowPageShell } from '../components/ui/WorkflowShell';
+import SubTabs, { type SubTabItem } from '../components/ui/SubTabs';
+import { FileText, History, ListChecks, MessageCircleQuestion } from 'lucide-react';
 import TodoDependenciesSection from '../components/todo/TodoDependenciesSection';
 import TodoQuestionsSection from '../components/todo/TodoQuestionsSection';
 import TodoValidationSection from '../components/todo/TodoValidationSection';
@@ -281,11 +283,11 @@ export default function TodoDetailPage() {
 
   const comments = todo.comments || [];
 
-  const tabs: { key: DetailTab; label: string }[] = [
-    { key: 'general', label: t('todoDetail.tabs.general') },
-    { key: 'definition', label: t('todoDetail.tabs.definition') },
-    { key: 'questions', label: t('todoDetail.tabs.questions') },
-    { key: 'activities', label: t('todoDetail.tabs.activities') },
+  const tabs: SubTabItem<DetailTab>[] = [
+    { key: 'general', label: t('todoDetail.tabs.general'), icon: FileText },
+    { key: 'definition', label: t('todoDetail.tabs.definition'), icon: ListChecks },
+    { key: 'questions', label: t('todoDetail.tabs.questions'), icon: MessageCircleQuestion },
+    { key: 'activities', label: t('todoDetail.tabs.activities'), icon: History },
   ];
 
   return (
@@ -327,22 +329,13 @@ export default function TodoDetailPage() {
           </div>
 
           {/* Sticky tab bar */}
-          <div className="flex gap-1 border-b border-gray-800 mb-5 -mx-1 px-1 overflow-x-auto">
-            {tabs.map((tab) => (
-              <button
-                key={tab.key}
-                type="button"
-                onClick={() => setActiveTab(tab.key)}
-                className={`px-3 py-2 text-sm whitespace-nowrap transition-colors border-b-2 -mb-px ${
-                  activeTab === tab.key
-                    ? 'border-cyan-400 text-cyan-400 font-medium'
-                    : 'border-transparent text-gray-400 hover:text-gray-200 hover:border-gray-600'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
+          <SubTabs
+            items={tabs}
+            active={activeTab}
+            onSelect={setActiveTab}
+            ariaLabel={t('common.subTabs')}
+            className="mb-5 -mx-1 px-1"
+          />
 
           {/* Tab: General */}
           {activeTab === 'general' && (

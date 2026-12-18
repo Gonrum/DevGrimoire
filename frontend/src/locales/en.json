@@ -1,5 +1,6 @@
 {
   "common": {
+    "subTabs": "Sections",
     "save": "Save",
     "saving": "Saving...",
     "cancel": "Cancel",

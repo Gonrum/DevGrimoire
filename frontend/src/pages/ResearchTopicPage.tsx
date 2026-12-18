@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Play } from 'lucide-react';
+import { Activity, Package, Play, Settings, type LucideIcon } from 'lucide-react';
+import SubTabs from '../components/ui/SubTabs';
 import { api, Customer, Project, ResearchRunStatus, ResearchTopicDetail } from '../api/client';
 import { useToast } from '../components/Toast';
 import { LoadingText } from '../components/ui/LoadingSpinner';
@@ -43,6 +44,14 @@ const TAB_LABEL_KEYS: Record<TopicTab, string> = {
   runs: 'researchTopics.tabRuns',
   settings: 'researchTopics.tabSettings',
 };
+
+const TAB_ICONS: Record<TopicTab, LucideIcon> = {
+  artifacts: Package,
+  runs: Activity,
+  settings: Settings,
+};
+
+const TAB_ITEMS = TABS.map((tab) => ({ key: tab, labelKey: TAB_LABEL_KEYS[tab], icon: TAB_ICONS[tab] }));
 
 /**
  * Header scope chips, resolved to project/customer names (unlike the
@@ -285,22 +294,14 @@ export default function ResearchTopicPage() {
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-1 border-b border-gray-800 mb-5 -mx-1 px-1 overflow-x-auto">
-        {TABS.map((tab) => (
-          <button
-            key={tab}
-            type="button"
-            onClick={() => setActiveTab(tab)}
-            className={`px-3 py-2 text-sm whitespace-nowrap transition-colors border-b-2 -mb-px ${
-              activeTab === tab
-                ? 'border-violet-500 text-violet-300 font-medium'
-                : 'border-transparent text-gray-500 hover:text-gray-300 hover:border-gray-700'
-            }`}
-          >
-            {t(TAB_LABEL_KEYS[tab])}
-          </button>
-        ))}
-      </div>
+      <SubTabs
+        items={TAB_ITEMS.map((item) => ({ ...item, label: t(item.labelKey) }))}
+        active={activeTab}
+        onSelect={setActiveTab}
+        ariaLabel={t('common.subTabs')}
+        tone="violet"
+        className="mb-5 -mx-1 px-1"
+      />
 
       {/* Tab panels — kept mounted (hidden via CSS, not unmounted) so
           RunLog's SSE connection survives switching tabs. */}
