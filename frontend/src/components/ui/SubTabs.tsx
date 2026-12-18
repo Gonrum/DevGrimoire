@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import type { LucideIcon } from 'lucide-react';
 
@@ -29,19 +29,19 @@ interface SubTabsProps<K extends string> {
 const TONE_CLASSES: Record<SubTabsTone, { active: string; inactive: string; mutedInactive: string }> = {
   cyan: {
     active: 'border-cyan-400 text-cyan-400 font-medium',
-    inactive: 'border-transparent text-gray-400 hover:text-gray-200 hover:border-gray-600',
-    mutedInactive: 'border-transparent text-gray-600 hover:text-gray-200 hover:border-gray-600',
+    inactive: 'border-transparent text-gray-400 hover:text-gray-200 hover:border-gray-600 focus-visible:text-gray-100',
+    mutedInactive: 'border-transparent text-gray-600 hover:text-gray-200 hover:border-gray-600 focus-visible:text-gray-100',
   },
   violet: {
     active: 'border-violet-500 text-violet-300 font-medium',
-    inactive: 'border-transparent text-gray-500 hover:text-gray-300 hover:border-gray-700',
-    mutedInactive: 'border-transparent text-gray-600 hover:text-gray-300 hover:border-gray-700',
+    inactive: 'border-transparent text-gray-500 hover:text-gray-300 hover:border-gray-700 focus-visible:text-gray-100',
+    mutedInactive: 'border-transparent text-gray-600 hover:text-gray-300 hover:border-gray-700 focus-visible:text-gray-100',
   },
 };
 
 const COUNT_CLASSES = {
-  active: 'text-xs px-1.5 py-0.5 rounded-full ml-1.5 bg-gray-800 text-cyan-400',
-  inactive: 'text-xs px-1.5 py-0.5 rounded-full ml-1.5 bg-gray-800/80 text-gray-500',
+  active: 'text-xs px-1.5 py-0.5 rounded-full bg-gray-800 text-cyan-400',
+  inactive: 'text-xs px-1.5 py-0.5 rounded-full bg-gray-800/80 text-gray-500',
 };
 
 /** The single tab-strip style used for in-page tabs across the app. */
@@ -53,14 +53,22 @@ export default function SubTabs<K extends string>({
   tone = 'cyan',
   className = '',
 }: SubTabsProps<K>) {
-  const refs = useRef(new Map<K, HTMLButtonElement>());
+  const [refs] = useState(() => new Map<K, HTMLButtonElement>());
+  const mounted = useRef(false);
   const toneClasses = TONE_CLASSES[tone];
+  const hasActive = items.some((item) => item.key === active);
 
   useEffect(() => {
-    refs.current.get(active)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [active]);
+    // Skip the initial run so mounting never scrolls the page.
+    if (!mounted.current) {
+      mounted.current = true;
+      return;
+    }
+    refs.get(active)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [active, refs]);
 
   const handleKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     const last = items.length - 1;
     let target: number;
     switch (e.key) {
@@ -74,7 +82,7 @@ export default function SubTabs<K extends string>({
     const next = items[target];
     if (!next) return;
     onSelect(next.key);
-    refs.current.get(next.key)?.focus();
+    refs.get(next.key)?.focus();
   };
 
   return (
@@ -95,17 +103,17 @@ export default function SubTabs<K extends string>({
           <button
             key={item.key}
             ref={(el) => {
-              if (el) refs.current.set(item.key, el);
-              else refs.current.delete(item.key);
+              if (el) refs.set(item.key, el);
+              else refs.delete(item.key);
             }}
             type="button"
             role="tab"
             aria-selected={isActive}
-            tabIndex={isActive ? 0 : -1}
+            tabIndex={isActive || (!hasActive && index === 0) ? 0 : -1}
             title={item.description}
             onClick={() => onSelect(item.key)}
             onKeyDown={(e) => handleKeyDown(e, index)}
-            className={`inline-flex items-center gap-1.5 px-3 py-2 text-sm whitespace-nowrap transition-colors border-b-2 -mb-px ${stateClasses}`}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 text-sm whitespace-nowrap transition-colors border-b-2 -mb-px focus-visible:outline-hidden focus-visible:bg-gray-800/60 ${stateClasses}`}
           >
             {Icon && <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />}
             {item.label}
