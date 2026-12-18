@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import type { LucideIcon } from 'lucide-react';
 
@@ -54,17 +54,22 @@ export default function SubTabs<K extends string>({
   className = '',
 }: SubTabsProps<K>) {
   const [refs] = useState(() => new Map<K, HTMLButtonElement>());
-  const mounted = useRef(false);
   const toneClasses = TONE_CLASSES[tone];
   const hasActive = items.some((item) => item.key === active);
 
   useEffect(() => {
-    // Skip the initial run so mounting never scrolls the page.
-    if (!mounted.current) {
-      mounted.current = true;
-      return;
+    // Bring the active tab into view by scrolling the strip itself, never the
+    // page. This also runs on mount: a deep link to a tab far right in a long
+    // strip would otherwise start with the active tab off-screen on a phone.
+    const el = refs.get(active);
+    const strip = el?.closest<HTMLElement>('[role="tablist"]');
+    if (!el || !strip) return;
+    const left = el.getBoundingClientRect().left - strip.getBoundingClientRect().left;
+    const margin = 16;
+    if (left < 0) strip.scrollLeft += left - margin;
+    else if (left + el.offsetWidth > strip.clientWidth) {
+      strip.scrollLeft += left + el.offsetWidth - strip.clientWidth + margin;
     }
-    refs.get(active)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [active, refs]);
 
   const handleKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
