@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useParams, Link, useNavigate } from 'react-router-dom';
+import { useParams, Link, useNavigate, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { api, Project, GitRepository } from '../api/client';
 import Button from '../components/ui/Button';
@@ -10,6 +10,8 @@ import { SettingsSection, SettingsShell } from '../components/ui/SettingsShell';
 import ProjectGitRepositorySettings from '../components/settings/ProjectGitRepositorySettings';
 import TagInput from '../components/ui/TagInput';
 import { errorMessage } from '../lib/narrow';
+import { useAuth } from '../hooks/useAuth';
+import ProjectAccessTab from '../components/projects/ProjectAccessTab';
 
 const TEMPLATE_INSTRUCTIONS = `## Arbeitsweise
 1. Immer erst Planen und einen Überblick verschaffen
@@ -34,6 +36,9 @@ export default function ProjectSettings() {
   const { t } = useTranslation();
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const { hash } = useLocation();
+  const { user, authEnabled } = useAuth();
+  const isAdmin = authEnabled && user?.role === 'admin';
   const [project, setProject] = useState<Project | null>(null);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -51,8 +56,10 @@ export default function ProjectSettings() {
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [includeSecrets, setIncludeSecrets] = useState(false);
-  type ProjectSettingsTab = 'general' | 'instructions' | 'git' | 'export' | 'danger';
-  const [tab, setTab] = useState<ProjectSettingsTab>('general');
+  type ProjectSettingsTab = 'general' | 'instructions' | 'git' | 'access' | 'export' | 'danger';
+  // The hash only picks the initial tab; the admin check happens at render time.
+  const [selectedTab, setTab] = useState<ProjectSettingsTab>(hash === '#access' ? 'access' : 'general');
+  const tab: ProjectSettingsTab = selectedTab === 'access' && !isAdmin ? 'general' : selectedTab;
   const [gitRepos, setGitRepos] = useState<GitRepository[]>([]);
 
   /*
@@ -150,6 +157,7 @@ export default function ProjectSettings() {
     { key: 'general', label: t('projectSettings.tabGeneral') },
     { key: 'instructions', label: t('projectSettings.tabInstructions') },
     { key: 'git', label: t('projectSettings.tabGit') },
+    ...(isAdmin ? [{ key: 'access' as const, label: t('projectSettings.tabAccess'), group: t('projectSettings.groupAdvanced') }] : []),
     { key: 'export', label: t('projectSettings.tabExport'), group: t('projectSettings.groupAdvanced') },
     { key: 'danger', label: t('projectSettings.tabDanger'), group: t('projectSettings.groupAdvanced') },
   ];
@@ -314,6 +322,8 @@ export default function ProjectSettings() {
       {tab === 'git' && id && (
         <ProjectGitRepositorySettings projectId={id} gitRepos={gitRepos} onChange={setGitRepos} />
       )}
+
+      {tab === 'access' && id && <ProjectAccessTab projectId={id} />}
 
       {showSaveBar && tab !== 'git' && (
         <div className="sticky bottom-0 z-10 -mx-4 mb-8 flex items-center gap-3 border-t border-gray-800 bg-gray-950/95 px-4 py-3 backdrop-blur-sm md:mx-0 md:rounded-lg md:border md:bg-gray-900/80">
