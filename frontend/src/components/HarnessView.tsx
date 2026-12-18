@@ -15,7 +15,7 @@ import MarkdownEditor from './MarkdownEditor';
 import Button from './ui/Button';
 import ConfirmButton from './ui/ConfirmButton';
 import SubTabs, { type SubTabItem } from './ui/SubTabs';
-import { Layers, Pencil } from 'lucide-react';
+import { Layers, Pencil, Plus } from 'lucide-react';
 import { FormInput, FormSelect } from './ui/FormField';
 
 /**
@@ -222,7 +222,10 @@ export default function HarnessView({ owner, resolveProjectId }: Props) {
         />
         {view === 'edit' && editingKey === null && (
           <Button variant="secondary" size="sm" onClick={startCreate}>
-            {t('harness.addSection')}
+            <span className="inline-flex items-center gap-1.5">
+              <Plus className="w-4 h-4" aria-hidden />
+              {t('harness.addSection')}
+            </span>
           </Button>
         )}
       </div>

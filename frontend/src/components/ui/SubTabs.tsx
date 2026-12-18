@@ -89,7 +89,9 @@ export default function SubTabs<K extends string>({
     <div
       role="tablist"
       aria-label={ariaLabel}
-      className={`flex gap-1 border-b border-gray-800 overflow-x-auto ${className}`}
+      // pb-px keeps the tabs' -mb-px underline inside the padding box: without it
+      // the strip overflows by 1px and shows a vertical scrollbar.
+      className={`flex gap-1 border-b border-gray-800 overflow-x-auto overflow-y-hidden pb-px ${className}`}
     >
       {items.map((item, index) => {
         const isActive = item.key === active;
