@@ -13,19 +13,6 @@ export type Tab =
   | 'features' | 'commits' | 'recurring-tasks' | 'snippets' | 'files' | 'logs' | 'releases'
   | 'workspaces' | 'workflows' | 'ssh' | 'kube' | 'http-requests' | 'docs-health' | 'graph' | 'oracle' | 'access';
 
-export interface NavItem {
-  key: Tab;
-  label: string;
-  count?: number;
-  /** Keep in its group even when empty (see `effectiveMoreKeys`). */
-  pinned?: boolean;
-}
-
-export interface NavGroup {
-  label: string;
-  items: NavItem[];
-}
-
 export const TAB_ICON: Record<Tab, LucideIcon> = {
   overview: LayoutDashboard,
   todos: CheckSquare,
@@ -58,3 +45,12 @@ export const TAB_ICON: Record<Tab, LucideIcon> = {
   logs: FileText,
   access: Users,
 };
+
+/**
+ * Narrows arbitrary text (`?tab=`, localStorage, area helpers that work on
+ * plain strings) to a known tab key. `TAB_ICON` is the one place that lists
+ * every valid key.
+ */
+export function isTab(value: string): value is Tab {
+  return Object.prototype.hasOwnProperty.call(TAB_ICON, value);
+}

@@ -1,15 +1,10 @@
 /**
- * View decisions for the project detail page (sidebar + overview).
+ * View decisions for detail-page sidebars ("more" split, counters) and the overview.
  * Import-free on purpose so `scripts/project-detail-view-check.cjs` can
  * compile and test it standalone.
  */
 
-/** Rarely used project tabs, tucked away under a collapsible "more" section. */
-export const PROJECT_MORE_TABS: readonly string[] = [
-  'http-requests', 'ssh', 'kube', 'recurring-tasks', 'workflows', 'commits', 'logs', 'access',
-];
-
-/** Same idea for the customer page (`automation` = workflow definitions there). */
+/** Rarely used customer tabs, tucked away under a collapsible "more" section (`automation` = workflow definitions). */
 export const CUSTOMER_MORE_TABS: readonly string[] = ['ssh', 'kube', 'automation'];
 
 export function splitMore<T extends { key: string }>(

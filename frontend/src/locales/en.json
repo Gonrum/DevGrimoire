@@ -1115,7 +1115,10 @@
     "search": "Search tabs…",
     "collapse": "Collapse",
     "expand": "Expand",
-    "more": "More"
+    "more": "More",
+    "history": "Annals",
+    "searchAreas": "Search areas…",
+    "areas": "Areas"
   },
   "projectDetail": {
     "tab": {

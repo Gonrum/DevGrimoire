@@ -1115,7 +1115,10 @@
     "search": "Tabs durchsuchen…",
     "collapse": "Einklappen",
     "expand": "Ausklappen",
-    "more": "Mehr"
+    "more": "Mehr",
+    "history": "Annalen",
+    "searchAreas": "Bereiche durchsuchen…",
+    "areas": "Bereiche"
   },
   "projectDetail": {
     "tab": {

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Project detail page: sidebar "more" split and overview open-todo selection.
+ * Detail-page sidebar "more" split and overview open-todo selection.
  * Compiles the import-free `src/lib/project-detail-view.ts` to CommonJS
  * (pattern: placeholder-view-check.cjs) and asserts its decisions.
  */
@@ -20,7 +20,11 @@ try {
   console.error(err.stdout ? err.stdout.toString() : err.message);
   process.exit(1);
 }
-const { PROJECT_MORE_TABS, CUSTOMER_MORE_TABS, splitMore, moreOpen, showCount, pickOpenTodos, effectiveMoreKeys, splitGroups } = require(path.join(outDir, 'project-detail-view.js'));
+const { CUSTOMER_MORE_TABS, splitMore, moreOpen, showCount, pickOpenTodos, effectiveMoreKeys, splitGroups } = require(path.join(outDir, 'project-detail-view.js'));
+
+// Static "more" keys as a fixture for the generic helpers (the project page no
+// longer uses a "more" section; its areas are checked by project-areas-check).
+const STATIC_MORE = ['http-requests', 'ssh', 'kube', 'recurring-tasks', 'workflows', 'commits', 'logs'];
 
 let failures = 0;
 function check(label, fn) {
@@ -30,19 +34,18 @@ function check(label, fn) {
   }
 }
 
-check('more-tab lists hold exactly the agreed keys', () => {
+check('customer more-tab list holds exactly the agreed keys', () => {
   assert.deepEqual([...CUSTOMER_MORE_TABS].sort(), ['automation', 'kube', 'ssh']);
-  assert.deepEqual([...PROJECT_MORE_TABS].sort(), ['access', 'commits', 'http-requests', 'kube', 'logs', 'recurring-tasks', 'ssh', 'workflows']);
 });
 
 check('splitMore keeps order and separates more-tabs', () => {
-  const r = splitMore([{ key: 'soul' }, { key: 'logs' }, { key: 'workspaces' }, { key: 'ssh' }], PROJECT_MORE_TABS);
+  const r = splitMore([{ key: 'soul' }, { key: 'logs' }, { key: 'workspaces' }, { key: 'ssh' }], STATIC_MORE);
   assert.deepEqual(r.main.map((i) => i.key), ['soul', 'workspaces']);
   assert.deepEqual(r.more.map((i) => i.key), ['logs', 'ssh']);
 });
 
 check('moreOpen: stored, active inside, or searching', () => {
-  const m = PROJECT_MORE_TABS;
+  const m = STATIC_MORE;
   assert.equal(moreOpen(false, 'logs', false, m), true);
   assert.equal(moreOpen(false, 'soul', false, m), false);
   assert.equal(moreOpen(false, 'soul', true, m), true);
@@ -60,7 +63,7 @@ check('effectiveMoreKeys: known zero moves, unknown stays, static stays, pinned 
     { key: 'logs', count: 5 },
     { key: 'todos', count: 0, pinned: true },
     { key: 'snippets', count: 2 },
-  ], PROJECT_MORE_TABS);
+  ], STATIC_MORE);
   assert.ok(keys.includes('knowledge'));
   assert.ok(!keys.includes('graph'));
   assert.ok(!keys.includes('todos'));
@@ -73,9 +76,9 @@ check('effectiveMoreKeys: known zero moves, unknown stays, static stays, pinned 
 });
 
 check('moreOpen uses the effective set: active empty tab forces "more" open', () => {
-  const keys = effectiveMoreKeys([{ key: 'knowledge', count: 0 }], PROJECT_MORE_TABS);
+  const keys = effectiveMoreKeys([{ key: 'knowledge', count: 0 }], STATIC_MORE);
   assert.equal(moreOpen(false, 'knowledge', false, keys), true);
-  assert.equal(moreOpen(false, 'knowledge', false, PROJECT_MORE_TABS), false);
+  assert.equal(moreOpen(false, 'knowledge', false, STATIC_MORE), false);
 });
 
 check('splitGroups drops groups without main items and keeps order', () => {
@@ -84,7 +87,7 @@ check('splitGroups drops groups without main items and keeps order', () => {
     { label: 'catalog', items: [{ key: 'features', count: 0 }, { key: 'schemas', count: 0 }] },
     { label: 'system', items: [{ key: 'soul', count: 1 }, { key: 'logs', count: 3 }] },
   ];
-  const keys = effectiveMoreKeys(groups.flatMap((g) => g.items), PROJECT_MORE_TABS);
+  const keys = effectiveMoreKeys(groups.flatMap((g) => g.items), STATIC_MORE);
   const r = splitGroups(groups, keys);
   assert.deepEqual(r.groups.map((g) => g.label), ['core', 'system']);
   assert.deepEqual(r.groups[0].items.map((i) => i.key), ['overview']);

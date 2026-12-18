@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PanelLeftClose, PanelLeftOpen, ChevronDown, ChevronRight, Search } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { effectiveMoreKeys, splitGroups, moreOpen, showCount } from '../../lib/project-detail-view';
+import { effectiveMoreKeys, splitGroups, moreOpen } from '../../lib/project-detail-view';
+import SidebarRow from './SidebarRow';
 import { parseJsonText } from '../../api/http-boundary';
 import { isRecord } from '../../lib/narrow';
 
@@ -118,46 +119,18 @@ export default function ProjectSidebar<K extends string>({
 
   const renderList = (items: SidebarItem<K>[]) => (
     <ul className="space-y-0.5">
-      {items.map((item) => {
-        const Icon: LucideIcon = icons[item.key];
-        const active = activeTab === item.key;
-        const hasCount = showCount(item.count);
-        return (
-          <li key={item.key}>
-            <button
-              type="button"
-              onClick={() => onSelect(item.key)}
-              title={collapsed ? item.label : undefined}
-              className={`w-full text-left rounded-lg flex items-center transition-colors ${
-                collapsed ? 'justify-center px-0 py-2 relative' : 'justify-between px-3 py-1.5'
-              } text-sm ${
-                active ? 'bg-gray-800 text-cyan-400 font-medium' : 'text-gray-400 hover:text-gray-200 hover:bg-gray-800/50'
-              }`}
-            >
-              {collapsed ? (
-                <>
-                  <Icon className="w-5 h-5" />
-                  {hasCount && <span className="absolute top-1 right-2 w-1.5 h-1.5 rounded-full bg-cyan-500" />}
-                </>
-              ) : (
-                <>
-                  <span className="flex items-center gap-2 min-w-0">
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <span className="truncate">{item.label}</span>
-                  </span>
-                  {hasCount && (
-                    <span className={`text-xs px-1.5 py-0.5 rounded-full shrink-0 ml-2 ${
-                      active ? 'bg-gray-700 text-cyan-400' : 'bg-gray-800/80 text-gray-500'
-                    }`}>
-                      {item.count}
-                    </span>
-                  )}
-                </>
-              )}
-            </button>
-          </li>
-        );
-      })}
+      {items.map((item) => (
+        <li key={item.key}>
+          <SidebarRow
+            icon={icons[item.key]}
+            label={item.label}
+            active={activeTab === item.key}
+            collapsed={collapsed}
+            count={item.count}
+            onClick={() => onSelect(item.key)}
+          />
+        </li>
+      ))}
     </ul>
   );
 

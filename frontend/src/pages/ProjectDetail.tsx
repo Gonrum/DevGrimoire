@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
-import { useParams, Link, useSearchParams } from 'react-router-dom';
+import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import { useParams, Link, Navigate, useSearchParams } from 'react-router-dom';
+import { Menu, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { api, Project, Todo, Session, Knowledge, ChangelogEntry, Milestone, Activity, ResearchEntry, Environment, SecretListItem, SchemaObject, Dependency, Feature, Manual, RecurringTask, Snippet, Attachment, LogStats, Release, Workspace } from '../api/client';
 import TodoBoard from '../components/TodoBoard';
@@ -35,28 +36,15 @@ import { WorkflowProjectTab } from '../components/workflows/WorkflowProjectTab';
 import { workflowsApi } from '../api/workflows';
 import SshConnectionsTab from '../components/ssh/SshConnectionsTab';
 import { KubeClustersTab } from '../components/kube/KubeClustersTab';
-import ProjectAccessTab from '../components/projects/ProjectAccessTab';
 import ProjectHeader from '../components/projects/ProjectHeader';
 import HttpRequestsTab from '../components/HttpRequestsTab';
 import ProjectOverview from '../components/projects/overview/ProjectOverview';
-import { useAuth } from '../hooks/useAuth';
-import { TAB_ICON, type Tab, type NavGroup } from '../components/projects/tabs';
-import ProjectSidebar from '../components/projects/ProjectSidebar';
-import { PROJECT_MORE_TABS } from '../lib/project-detail-view';
+import { isTab, type Tab } from '../components/projects/tabs';
+import ProjectAreaNav from '../components/projects/ProjectAreaNav';
+import ProjectAreaHeader from '../components/projects/ProjectAreaHeader';
+import { AREA_LABEL_KEY, TAB_DESC_KEY, projectAvailableTabs, rememberAreaTab, translateTabLabels } from '../components/projects/areas';
+import { areaOfTab, effectiveTab, isGroupArea } from '../lib/project-areas';
 import { errorMessage } from '../lib/narrow';
-
-/**
- * `?tab=` kommt aus der URL und ist damit beliebiger Text.
- *
- * Vorher stand hier `searchParams.get('tab') as Tab`. Die Behauptung liess
- * jeden Wert durch — und ein unbekannter Wert trifft *keinen* der
- * `tab === …`-Blöcke weiter unten: die Seite rendert dann Kopf und Sidebar,
- * aber einen leeren Inhaltsbereich. `TAB_ICON` ist ein `Record<Tab, …>` und
- * damit die einzige Stelle, an der die gültigen Keys tatsächlich stehen.
- */
-function isTab(value: string): value is Tab {
-  return Object.prototype.hasOwnProperty.call(TAB_ICON, value);
-}
 
 /**
  * Hintergrund-Aktualisierung: SSE-Refetch oder das `onUpdate` eines Kindes.
@@ -73,8 +61,6 @@ function backgroundRefresh(p: Promise<unknown>): void {
 export default function ProjectDetail() {
   const { t } = useTranslation();
   const { id } = useParams<{ id: string }>();
-  const { user, authEnabled } = useAuth();
-  const isAdmin = authEnabled && user?.role === 'admin';
   const [searchParams, setSearchParams] = useSearchParams();
   const [project, setProject] = useState<Project | null>(null);
   const [todos, setTodos] = useState<Todo[]>([]);
@@ -127,7 +113,14 @@ export default function ProjectDetail() {
    * auf "overview", obwohl man dem Deep-Link gerade erst gefolgt war.
    */
   const tabParam = searchParams.get('tab');
-  const tab: Tab = tabParam !== null && isTab(tabParam) ? tabParam : 'overview';
+  // `?tab=` is arbitrary text: unknown values fall back to the overview, tabs
+  // that are not available here (e.g. `files` without storage) to the first
+  // tab of their area. `isTab` keeps rejecting anything that is not a key.
+  const availableTabs = useMemo(() => projectAvailableTabs(storageEnabled), [storageEnabled]);
+  const resolvedTab = effectiveTab(tabParam ?? 'overview', availableTabs);
+  const tab: Tab = isTab(resolvedTab) ? resolvedTab : 'overview';
+  const area = areaOfTab(tab) ?? 'overview';
+  const groupArea = isGroupArea(area);
   const setTab = useCallback(
     (next: Tab) => {
       setSearchParams(
@@ -166,6 +159,14 @@ export default function ProjectDetail() {
   const [failure, setFailure] = useState<{ id: string; message: string } | null>(null);
   const loading = id !== undefined && loadedId !== id;
   const error = failure !== null && failure.id === id ? failure.message || t('common.error') : null;
+
+  // Remember the sub-tab per group area so a click on the area returns to it
+  // (deep links count too). Skipped while loading: until the storage status
+  // has arrived, `files` resolves to the first tab of its area.
+  useEffect(() => {
+    if (loading || !groupArea) return;
+    rememberAreaTab(area, tab);
+  }, [loading, groupArea, area, tab]);
 
   useEffect(() => {
     if (!id) return;
@@ -299,6 +300,8 @@ export default function ProjectDetail() {
 
   useProjectEvents(id, handleSSEEvent);
 
+  // Access moved to the project settings (T-580); old links still work.
+  if (tabParam === 'access' && id) return <Navigate replace to={`/projects/${id}/settings#access`} />;
   if (loading) return <LoadingText />;
   if (error) {
     return (
@@ -314,96 +317,25 @@ export default function ProjectDetail() {
   }
   if (!project) return <p className="text-red-400">{t('projects.notFound')}</p>;
 
-  const navGroups: NavGroup[] = [
-    {
-      label: t('sidebar.core'),
-      items: [
-        { key: 'overview', label: t('projectDetail.tab.overview') },
-        { key: 'todos', label: t('projectDetail.tab.todos'), pinned: true, count: todos.filter((t) => t.status !== 'done' && !t.archived).length },
-        { key: 'milestones', label: t('projectDetail.tab.milestones'), pinned: true, count: milestones.filter((m) => m.status !== 'done' && !m.archived).length },
-        { key: 'sessions', label: t('projectDetail.tab.sessions'), count: sessions.length },
-        { key: 'activity', label: t('projectDetail.tab.activity'), count: activities.length },
-      ],
-    },
-    {
-      label: t('sidebar.knowledge'),
-      items: [
-        { key: 'knowledge', label: t('projectDetail.tab.knowledge'), count: knowledge.length },
-        { key: 'changelog', label: t('projectDetail.tab.changelog'), count: changelog.length },
-        { key: 'manual', label: t('projectDetail.tab.manual'), count: manuals.length },
-        { key: 'docs-health', label: t('projectDetail.tab.docsHealth'), count: openDocProposalsCount },
-        { key: 'research', label: t('projectDetail.tab.research'), count: research.length },
-        { key: 'snippets', label: t('projectDetail.tab.snippets'), count: snippets.length },
-        ...(storageEnabled ? [{ key: 'files' as Tab, label: t('projectDetail.tab.files'), count: attachments?.length }] : []),
-      ],
-    },
-    {
-      label: t('sidebar.catalog'),
-      items: [
-        { key: 'features', label: t('projectDetail.tab.features'), count: features.length },
-        { key: 'graph', label: t('projectDetail.tab.graph') },
-        { key: 'oracle', label: t('projectDetail.tab.oracle'), pinned: true, count: openOracleCount },
-        { key: 'schemas', label: t('projectDetail.tab.schemas'), count: schemas.length },
-        { key: 'dependencies', label: t('projectDetail.tab.dependencies'), count: dependencies.length },
-        { key: 'releases', label: t('projectDetail.tab.releases'), count: releases.length },
-      ],
-    },
-    {
-      label: t('sidebar.system'),
-      items: [
-        { key: 'soul', label: t('projectDetail.tab.soul'), count: harnessSections },
-        { key: 'workspaces', label: t('projectDetail.tab.workspaces'), count: workspaceCount },
-        { key: 'environments', label: t('projectDetail.tab.environments'), count: environments.length },
-        { key: 'secrets', label: t('projectDetail.tab.secrets'), count: secrets.length },
-        { key: 'http-requests', label: t('projectDetail.tab.httpRequests'), count: httpRequestCount },
-        { key: 'ssh', label: t('projectDetail.tab.ssh'), count: sshCount },
-        { key: 'kube', label: t('projectDetail.tab.kube') },
-        { key: 'recurring-tasks', label: t('projectDetail.tab.recurringTasks'), count: recurringTasks.filter((rt) => rt.active).length },
-        { key: 'workflows', label: t('nav.workflows'), count: workflowCount },
-        { key: 'commits', label: t('projectDetail.tab.commits'), count: commitCount },
-        { key: 'logs', label: t('projectDetail.tab.logs'), count: logStats?.total || 0 },
-        // T-337: admin-only "who can access this" view.
-        ...(isAdmin ? [{ key: 'access' as Tab, label: t('projectDetail.tab.access') }] : []),
-      ],
-    },
-  ];
-
-  const allTabs = navGroups.flatMap((g) => g.items);
-  const currentTab = allTabs.find((i) => i.key === tab);
-  const currentTabLabel = currentTab?.label || tab;
-  const currentTabCount = currentTab?.count;
-
-  const TAB_DESCRIPTIONS: Partial<Record<Tab, string>> = {
-    overview: t('projectDetail.tabDesc.overview'),
-    todos: t('projectDetail.tabDesc.todos'),
-    milestones: t('projectDetail.tabDesc.milestones'),
-    sessions: t('projectDetail.tabDesc.sessions'),
-    knowledge: t('projectDetail.tabDesc.knowledge'),
-    changelog: t('projectDetail.tabDesc.changelog'),
-    research: t('projectDetail.tabDesc.research'),
-    snippets: t('projectDetail.tabDesc.snippets'),
-    features: t('projectDetail.tabDesc.features'),
-    schemas: t('projectDetail.tabDesc.schemas'),
-    dependencies: t('projectDetail.tabDesc.dependencies'),
-    releases: t('projectDetail.tabDesc.releases'),
-    workspaces: t('projectDetail.tabDesc.workspaces'),
-    environments: t('projectDetail.tabDesc.environments'),
-    secrets: t('projectDetail.tabDesc.secrets'),
-    'http-requests': t('projectDetail.tabDesc.httpRequests'),
-    ssh: t('projectDetail.tabDesc.ssh'),
-    kube: t('projectDetail.tabDesc.kube'),
-    'recurring-tasks': t('projectDetail.tabDesc.recurringTasks'),
-    commits: t('projectDetail.tabDesc.commits'),
-    files: t('projectDetail.tabDesc.files'),
-    logs: t('projectDetail.tabDesc.logs'),
-    activity: t('projectDetail.tabDesc.activity'),
-    manual: t('projectDetail.tabDesc.manual'),
-    'docs-health': t('projectDetail.tabDesc.docsHealth'),
-    graph: t('projectDetail.tabDesc.graph'),
-    oracle: t('projectDetail.tabDesc.oracle'),
-    soul: t('projectDetail.tabDesc.soul'),
+  const tabLabels = translateTabLabels((key) => t(key));
+  const tabCounts: Partial<Record<Tab, number>> = {
+    todos: todos.filter((td) => td.status !== 'done' && !td.archived).length,
+    milestones: milestones.filter((m) => m.status !== 'done' && !m.archived).length,
+    oracle: openOracleCount, sessions: sessions.length, activity: activities.length,
+    knowledge: knowledge.length, changelog: changelog.length, manual: manuals.length,
+    'docs-health': openDocProposalsCount, research: research.length, snippets: snippets.length,
+    files: attachments?.length, features: features.length, schemas: schemas.length,
+    dependencies: dependencies.length, releases: releases.length, soul: harnessSections,
+    workspaces: workspaceCount, environments: environments.length, secrets: secrets.length,
+    'http-requests': httpRequestCount, ssh: sshCount,
+    'recurring-tasks': recurringTasks.filter((rt) => rt.active).length,
+    workflows: workflowCount, commits: commitCount, logs: logStats?.total || 0,
   };
-  const currentTabDescription = TAB_DESCRIPTIONS[tab];
+  const areaCounts = { todos: tabCounts.todos, milestones: tabCounts.milestones, oracle: tabCounts.oracle };
+  const areaLabel = t(AREA_LABEL_KEY[area]);
+  const currentTabLabel = tabLabels[tab];
+  const descKey = TAB_DESC_KEY[tab];
+  const navProps = { activeTab: tab, availableTabs, tabLabels, areaCounts };
 
   return (
     <div>
@@ -415,10 +347,8 @@ export default function ProjectDetail() {
         onClick={() => setSidebarOpen(true)}
         className="lg:hidden mb-4 flex items-center gap-2 text-sm text-gray-400 hover:text-gray-200 bg-gray-800 hover:bg-gray-700 px-3 py-2 rounded-lg transition-colors"
       >
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4">
-          <line x1="3" y1="12" x2="21" y2="12" /><line x1="3" y1="6" x2="21" y2="6" /><line x1="3" y1="18" x2="21" y2="18" />
-        </svg>
-        <span>{currentTabLabel}</span>
+        <Menu className="w-4 h-4" aria-hidden="true" />
+        <span>{groupArea ? `${areaLabel} › ${currentTabLabel}` : areaLabel}</span>
       </button>
 
       {/* Mobile: Sidebar drawer overlay */}
@@ -431,22 +361,14 @@ export default function ProjectDetail() {
               <button
                 type="button"
                 onClick={() => setSidebarOpen(false)}
+                title={t('common.close')}
+                aria-label={t('common.close')}
                 className="text-gray-500 hover:text-gray-300 p-1"
               >
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-5 h-5">
-                  <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
-                </svg>
+                <X className="w-5 h-5" />
               </button>
             </div>
-            <ProjectSidebar
-              groups={navGroups}
-              activeTab={tab}
-              onSelect={(k) => { setTab(k); setSidebarOpen(false); }}
-              icons={TAB_ICON}
-              moreKeys={PROJECT_MORE_TABS}
-              storageKey="dg.projectSidebar"
-              variant="drawer"
-            />
+            <ProjectAreaNav {...navProps} onSelect={(k) => { setTab(k); setSidebarOpen(false); }} variant="drawer" />
           </div>
         </>
       )}
@@ -455,12 +377,20 @@ export default function ProjectDetail() {
         {/* Desktop: Fixed sidebar */}
         {/* pb-20 keeps the last entries scrollable above the fixed notepad button (bottom-left, T-574) */}
         <div className="hidden lg:block shrink-0 sticky top-4 self-start max-h-[calc(100vh-2rem)] overflow-y-auto pb-20">
-          <ProjectSidebar groups={navGroups} activeTab={tab} onSelect={setTab} icons={TAB_ICON} moreKeys={PROJECT_MORE_TABS} storageKey="dg.projectSidebar" />
+          <ProjectAreaNav {...navProps} onSelect={setTab} />
         </div>
 
         {/* Content area */}
-        <div className="flex-1 min-w-0">
-          <ProjectTabShell title={currentTabLabel} description={currentTabDescription} count={currentTabCount} hideHeader={tab === 'overview'}>
+        <div className="flex-1 min-w-0 space-y-4">
+          {groupArea && (
+            <ProjectAreaHeader area={area} activeTab={tab} availableTabs={availableTabs} tabLabels={tabLabels} tabCounts={tabCounts} onSelect={setTab} />
+          )}
+          <ProjectTabShell
+            title={currentTabLabel}
+            description={descKey ? t(descKey) : undefined}
+            count={tabCounts[tab]}
+            hideHeader={groupArea || tab === 'overview'}
+          >
             {tab === 'overview' && (
               <ProjectOverview
                 project={project}
@@ -529,7 +459,6 @@ export default function ProjectDetail() {
             {tab === 'releases' && <ReleaseList entries={releases} projectId={id!} />}
             {tab === 'logs' && <LogList projectId={id} />}
             {tab === 'activity' && <ActivityList activities={activities} />}
-            {tab === 'access' && isAdmin && <ProjectAccessTab projectId={id!} />}
           </ProjectTabShell>
         </div>
       </div>
