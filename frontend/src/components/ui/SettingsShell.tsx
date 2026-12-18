@@ -1,9 +1,12 @@
 import { ReactNode } from 'react';
+import type { LucideIcon } from 'lucide-react';
 
 interface SettingsTabItem<T extends string> {
   key: T;
   label: ReactNode;
   group?: string;
+  /** Shown before the label, so a tab can be found by shape as well as by name. */
+  icon?: LucideIcon;
 }
 
 interface SettingsShellProps<T extends string> {
@@ -61,13 +64,14 @@ export function SettingsShell<T extends string>({
                   <button
                     type="button"
                     onClick={() => onTabChange(tab.key)}
-                    className={`w-full rounded px-3 py-1.5 text-left text-sm transition-colors ${
+                    className={`flex w-full items-center gap-2 rounded px-3 py-1.5 text-left text-sm transition-colors ${
                       activeTab === tab.key
                         ? 'bg-gray-800 font-medium text-cyan-400'
                         : 'text-gray-400 hover:bg-gray-800/50 hover:text-gray-200'
                     }`}
                   >
-                    {tab.label}
+                    {tab.icon && <tab.icon className="h-4 w-4 shrink-0" aria-hidden />}
+                    <span className="min-w-0">{tab.label}</span>
                   </button>
                 </li>
               ))}
@@ -82,12 +86,13 @@ export function SettingsShell<T extends string>({
             key={tab.key}
             type="button"
             onClick={() => onTabChange(tab.key)}
-            className={`whitespace-nowrap rounded px-3 py-1.5 text-xs transition-colors ${
+            className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded px-3 py-1.5 text-xs transition-colors ${
               activeTab === tab.key
                 ? 'bg-gray-800 font-medium text-cyan-400'
                 : 'text-gray-500'
             }`}
           >
+            {tab.icon && <tab.icon className="h-3.5 w-3.5 shrink-0" aria-hidden />}
             {tab.label}
           </button>
         ))}

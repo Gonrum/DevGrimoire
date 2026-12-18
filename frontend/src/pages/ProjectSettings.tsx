@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { Download, GitBranch, ScrollText, SlidersHorizontal, TriangleAlert, Users } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import { useParams, Link, useNavigate, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { api, Project, GitRepository } from '../api/client';
@@ -153,13 +155,13 @@ export default function ProjectSettings() {
   }
   if (!project) return <p className="text-red-400">{t('projects.notFound')}</p>;
 
-  const projectTabs: { key: ProjectSettingsTab; label: string; group?: string }[] = [
-    { key: 'general', label: t('projectSettings.tabGeneral') },
-    { key: 'instructions', label: t('projectSettings.tabInstructions') },
-    { key: 'git', label: t('projectSettings.tabGit') },
-    ...(isAdmin ? [{ key: 'access' as const, label: t('projectSettings.tabAccess'), group: t('projectSettings.groupAdvanced') }] : []),
-    { key: 'export', label: t('projectSettings.tabExport'), group: t('projectSettings.groupAdvanced') },
-    { key: 'danger', label: t('projectSettings.tabDanger'), group: t('projectSettings.groupAdvanced') },
+  const projectTabs: { key: ProjectSettingsTab; label: string; group?: string; icon: LucideIcon }[] = [
+    { key: 'general', icon: SlidersHorizontal, label: t('projectSettings.tabGeneral') },
+    { key: 'instructions', icon: ScrollText, label: t('projectSettings.tabInstructions') },
+    { key: 'git', icon: GitBranch, label: t('projectSettings.tabGit') },
+    ...(isAdmin ? [{ key: 'access' as const, icon: Users, label: t('projectSettings.tabAccess'), group: t('projectSettings.groupAdvanced') }] : []),
+    { key: 'export', icon: Download, label: t('projectSettings.tabExport'), group: t('projectSettings.groupAdvanced') },
+    { key: 'danger', icon: TriangleAlert, label: t('projectSettings.tabDanger'), group: t('projectSettings.groupAdvanced') },
   ];
 
   const showSaveBar = tab === 'general' || tab === 'instructions' || tab === 'git';

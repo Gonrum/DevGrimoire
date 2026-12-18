@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { Bell, Bot, ClipboardList, DatabaseBackup, FolderGit2, Ghost, Globe, KeyRound, LayoutTemplate, MessagesSquare, Network, Plug, RefreshCw, ScrollText, TerminalSquare, Users } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '../hooks/useAuth';
 import UserManagement from './UserManagement';
@@ -45,26 +47,26 @@ export default function Settings() {
   // that shapes how/what the agent thinks (LLMs, RAG, web-search, prompts,
   // workflow agent). Access groups auth surfaces. Infra groups data
   // movement & templating. Observe groups notification + log surfaces.
-  const tabs: { key: SettingsTab; label: string; group?: string; adminOnly?: boolean }[] = [
-    { key: 'instructions', label: t('settings.tabInstructions'), group: t('settings.groupAgentStack') },
-    { key: 'harness', label: t('settings.tabHarness'), group: t('settings.groupAgentStack'), adminOnly: true },
-    { key: 'myllm', label: t('settings.tabMyLlm'), group: t('settings.groupAgentStack') },
-    { key: 'llmEndpoints', label: t('settings.tabLlmEndpoints'), group: t('settings.groupAgentStack'), adminOnly: true },
-    { key: 'websearch', label: t('settings.tabWebSearch'), group: t('settings.groupAgentStack'), adminOnly: true },
+  const tabs: { key: SettingsTab; label: string; icon: LucideIcon; group?: string; adminOnly?: boolean }[] = [
+    { key: 'instructions', icon: ScrollText, label: t('settings.tabInstructions'), group: t('settings.groupAgentStack') },
+    { key: 'harness', icon: Ghost, label: t('settings.tabHarness'), group: t('settings.groupAgentStack'), adminOnly: true },
+    { key: 'myllm', icon: Bot, label: t('settings.tabMyLlm'), group: t('settings.groupAgentStack') },
+    { key: 'llmEndpoints', icon: Network, label: t('settings.tabLlmEndpoints'), group: t('settings.groupAgentStack'), adminOnly: true },
+    { key: 'websearch', icon: Globe, label: t('settings.tabWebSearch'), group: t('settings.groupAgentStack'), adminOnly: true },
 
-    { key: 'apikeys', label: t('settings.tabApiKeys'), group: t('settings.groupAccess') },
-    { key: 'connectedApps', label: t('settings.tabConnectedApps'), group: t('settings.groupAccess') },
-    { key: 'users', label: t('settings.tabUsers'), group: t('settings.groupAccess'), adminOnly: true },
+    { key: 'apikeys', icon: KeyRound, label: t('settings.tabApiKeys'), group: t('settings.groupAccess') },
+    { key: 'connectedApps', icon: Plug, label: t('settings.tabConnectedApps'), group: t('settings.groupAccess') },
+    { key: 'users', icon: Users, label: t('settings.tabUsers'), group: t('settings.groupAccess'), adminOnly: true },
 
-    { key: 'backups', label: t('settings.tabBackups'), group: t('settings.groupInfra'), adminOnly: true },
-    { key: 'replication', label: t('settings.tabReplication'), group: t('settings.groupInfra'), adminOnly: true },
-    { key: 'ssh', label: t('settings.tabSsh'), group: t('settings.groupInfra'), adminOnly: true },
-    { key: 'workspaces', label: t('settings.tabWorkspaces'), group: t('settings.groupInfra'), adminOnly: true },
-    { key: 'customerTemplates', label: t('settings.tabCustomerTemplates'), group: t('settings.groupInfra'), adminOnly: true },
+    { key: 'backups', icon: DatabaseBackup, label: t('settings.tabBackups'), group: t('settings.groupInfra'), adminOnly: true },
+    { key: 'replication', icon: RefreshCw, label: t('settings.tabReplication'), group: t('settings.groupInfra'), adminOnly: true },
+    { key: 'ssh', icon: TerminalSquare, label: t('settings.tabSsh'), group: t('settings.groupInfra'), adminOnly: true },
+    { key: 'workspaces', icon: FolderGit2, label: t('settings.tabWorkspaces'), group: t('settings.groupInfra'), adminOnly: true },
+    { key: 'customerTemplates', icon: LayoutTemplate, label: t('settings.tabCustomerTemplates'), group: t('settings.groupInfra'), adminOnly: true },
 
-    { key: 'notifications', label: t('settings.tabNotifications'), group: t('settings.groupObserve') },
-    { key: 'auditlog', label: t('settings.tabAuditLog'), group: t('settings.groupObserve'), adminOnly: true },
-    { key: 'chatlog', label: t('settings.tabChatLog'), group: t('settings.groupObserve'), adminOnly: true },
+    { key: 'notifications', icon: Bell, label: t('settings.tabNotifications'), group: t('settings.groupObserve') },
+    { key: 'auditlog', icon: ClipboardList, label: t('settings.tabAuditLog'), group: t('settings.groupObserve'), adminOnly: true },
+    { key: 'chatlog', icon: MessagesSquare, label: t('settings.tabChatLog'), group: t('settings.groupObserve'), adminOnly: true },
   ];
 
   const visibleTabs = tabs.filter((tb) => !tb.adminOnly || isAdmin);
