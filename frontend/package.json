@@ -20,7 +20,8 @@
     "check:placeholder-view": "node scripts/placeholder-view-check.cjs",
     "check:command-diagnostics": "node scripts/command-diagnostics-check.cjs",
     "check:debug-view": "node scripts/debug-view-check.cjs",
-    "check:project-detail-view": "node scripts/project-detail-view-check.cjs"
+    "check:project-detail-view": "node scripts/project-detail-view-check.cjs",
+    "check:project-areas": "node scripts/project-areas-check.cjs"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",
