@@ -52,6 +52,8 @@ export default function ProjectAreaNav({
     const next = !collapsed;
     setCollapsed(next);
     writeCollapsed(next);
+    // The rail has no search box, so a hidden query must not linger.
+    if (next) setQuery('');
   };
 
   const selectArea = (area: AreaKey) => {
@@ -127,7 +129,6 @@ export default function ProjectAreaNav({
                   hint={t(AREA_LABEL_KEY[hit.area])}
                   active={hit.tab === activeTab}
                   collapsed={false}
-                  markCurrent
                   onClick={() => selectHit(hit.tab)}
                 />
               </li>

@@ -345,6 +345,7 @@ export default function ProjectDetail() {
       <button
         type="button"
         onClick={() => setSidebarOpen(true)}
+        aria-expanded={sidebarOpen}
         className="lg:hidden mb-4 flex items-center gap-2 text-sm text-gray-400 hover:text-gray-200 bg-gray-800 hover:bg-gray-700 px-3 py-2 rounded-lg transition-colors"
       >
         <Menu className="w-4 h-4" aria-hidden="true" />

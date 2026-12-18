@@ -97,6 +97,27 @@ check('searchTabs', () => {
   assert.deepEqual(searchTabs('sieg', labels, ALL.filter((t) => t !== 'secrets')), []);
 });
 
+// The label/description maps in areas.ts hold i18n keys as plain strings,
+// which the static t('…') key check cannot see — guard them here.
+check('i18n keys in components/projects/areas.ts exist in de and en', () => {
+  const areasSrc = fs.readFileSync(path.join(root, 'src', 'components', 'projects', 'areas.ts'), 'utf8');
+  const MIN_KEYS = { TAB_LABEL_KEY: 30, TAB_DESC_KEY: 28, AREA_LABEL_KEY: 9 };
+  const keys = [];
+  for (const [name, min] of Object.entries(MIN_KEYS)) {
+    const m = areasSrc.match(new RegExp(`export const ${name}\\b[^=]*=\\s*\\{([\\s\\S]*?)\\n\\};`));
+    assert.ok(m, `map ${name} not found in areas.ts`);
+    const found = [...m[1].matchAll(/:\s*'([A-Za-z]+(?:\.[A-Za-z]+)+)'/g)].map((x) => x[1]);
+    assert.ok(found.length >= min, `${name}: extracted only ${found.length} keys, expected at least ${min}`);
+    keys.push(...found);
+  }
+  const lookup = (obj, key) => key.split('.').reduce((n, part) => (n && typeof n === 'object' ? n[part] : undefined), obj);
+  for (const lang of ['de', 'en']) {
+    const locale = JSON.parse(fs.readFileSync(path.join(root, 'src', 'locales', `${lang}.json`), 'utf8'));
+    const missing = keys.filter((k) => typeof lookup(locale, k) !== 'string');
+    assert.deepEqual(missing, [], `${lang}.json misses keys`);
+  }
+});
+
 fs.rmSync(outDir, { recursive: true, force: true });
 if (failures > 0) {
   console.error(`\n${failures} check(s) failed`);
